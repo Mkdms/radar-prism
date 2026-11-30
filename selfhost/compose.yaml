@@ -1,0 +1,39 @@
+# Radar Prism on a server of your own: the panel, and Caddy in front of it
+# for HTTPS. Put this file and Caddyfile in one directory, then:
+#
+#   echo "PRISM_DOMAIN=prism.example.com" > .env
+#   docker compose up -d
+#   docker compose exec panel setup-key
+#
+# The domain must already point at this server, with ports 80 and 443 open.
+
+services:
+  panel:
+    image: ${PRISM_IMAGE:-ghcr.io/mkdms/radar-prism:latest}
+    restart: unless-stopped
+    init: true
+    volumes:
+      - data:/data
+    # No published port. The panel speaks plain HTTP and takes the proxy's word
+    # for who is connecting, so it must only be reachable through the proxy.
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - panel
+    environment:
+      PRISM_DOMAIN: ${PRISM_DOMAIN:?put PRISM_DOMAIN=your.domain in the .env file next to this one}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+
+volumes:
+  # The panel's database and its two secrets. This is what to back up.
+  data:
+  # Caddy's certificates.
+  caddy:

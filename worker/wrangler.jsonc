@@ -1,0 +1,33 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "radar-prism",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-20",
+  "durable_objects": {
+    "bindings": [{ "name": "HUB", "class_name": "Hub" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
+  // The built panel. Only the paths below reach the Worker; everything else is
+  // served as a static file, or as index.html for the panel's own routes.
+  "assets": {
+    "directory": "../web/dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/ws", "/ws/*", "/agent/ws"]
+  },
+  // Errors and console output are kept. The per-invocation log is off: every agent report is an
+  // invocation, and at one report every 2 seconds a handful of servers would use up the daily log allowance.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } },
+  // Before deploying, put your own domain here ("pnpm cf:deploy" refuses to publish with this one).
+  // The panel has one address only. Without these three lines it would also answer at
+  // *.workers.dev, where a gate set up on the domain (Cloudflare Access) does not apply.
+  "routes": [{ "pattern": "prism.example.com", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false
+  // Optional. The panel warns when it nears the free plan's 100000 Durable Object requests a day.
+  // On another allowance, give its number here:
+  // ,"vars": { "QUOTA_REQUESTS": "250000" }
+  // Secrets. "pnpm cf:deploy" makes them on the first deploy and prints the setup key once
+  // (local values live in .dev.vars):
+  //   SETUP_TOKEN  one-time key that opens first-run setup
+  //   APP_SECRET   32 random bytes, base64; encrypts the authenticator secret at rest
+}

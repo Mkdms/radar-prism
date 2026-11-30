@@ -1,0 +1,29 @@
+{
+  "name": "radar-prism",
+  "version": "0.2.3",
+  "private": true,
+  "license": "MIT",
+  "packageManager": "pnpm@12.11.2",
+  "scripts": {
+    "build": "pnpm build:agent && pnpm build:web",
+    "build:web": "pnpm --filter radar-prism-web build",
+    "build:agent": "node scripts/build-agent.mjs",
+    "build:selfhost": "node scripts/build-selfhost.mjs",
+    "dev": "pnpm build:web && pnpm --filter radar-prism-worker dev",
+    "dev:web": "pnpm --filter radar-prism-web dev",
+    "demo": "node scripts/demo.mjs",
+    "check": "pnpm -r check",
+    "check:security": "node scripts/security-check.mjs",
+    "test": "pnpm build:web && pnpm --filter radar-prism-worker test",
+    "test:selfhost": "pnpm --filter radar-prism-worker test:selfhost",
+    "test:compose": "pnpm --filter radar-prism-worker test:compose",
+    "test:install": "node scripts/install-test/run.mjs",
+    "test:systems": "node scripts/install-test/systems.mjs",
+    "cf:deploy": "node scripts/deploy.mjs"
+  },
+  "devDependencies": {
+    "d3-geo": "^3.1.2",
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2"
+  }
+}

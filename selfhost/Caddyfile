@@ -1,0 +1,5 @@
+# Caddy gets and renews the certificate for this name by itself.
+{$PRISM_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy panel:8787
+}

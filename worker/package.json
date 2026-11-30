@@ -1,0 +1,23 @@
+{
+  "name": "radar-prism-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types",
+    "check": "wrangler types && tsc --noEmit",
+    "test": "node --test test/*.test.mjs && node test/e2e.mjs",
+    "test:unit": "node --test test/*.test.mjs",
+    "test:selfhost": "node test/e2e.mjs --selfhost",
+    "test:compose": "node test/compose.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.4.0",
+    "otpauth": "^9.6.0"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "wrangler": "^4.168.0"
+  }
+}

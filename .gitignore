@@ -1,0 +1,8 @@
+node_modules/
+dist/
+web/public/agent/
+.wrangler/
+.dev.vars
+*.env
+.playwright-mcp/
+worker/worker-configuration.d.ts

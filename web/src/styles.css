@@ -1,0 +1,305 @@
+@import 'tailwindcss';
+@import './font.css';
+@import 'uplot/dist/uPlot.min.css';
+
+/*
+ * One neutral ramp, one cold accent, and red kept for alerts. The dark theme
+ * is the ramp on pure black; the light theme is its mirror on pure white, set
+ * further down. Every motion uses the same curve, the one the reference site
+ * uses for its stacked sections.
+ */
+@theme {
+  /* Pretendard sets Latin, digits and Hangul; the rest comes from the system font for the page's language. */
+  --font-sans: 'Pretendard Variable', Pretendard, var(--font-cjk), system-ui, sans-serif;
+
+  --color-ink: #000000;
+  /* A panel that sets something apart; a card on the page; a dialog or menu over it. */
+  --color-panel: #101013;
+  --color-tile: #17171a;
+  --color-tile-hi: #202024;
+  --color-sheet: #101013;
+  --color-raised: #17171a;
+  --color-control: #2a2a2f;
+  --color-control-hi: #37373d;
+  --color-on-control: #f5f5f7;
+  --color-hair: rgb(255 255 255 / 0.08);
+  --color-hair-2: rgb(255 255 255 / 0.16);
+  --color-hi: #f5f5f7;
+  --color-mid: #a1a1a6;
+  --color-low: #7c7c84;
+  --color-accent: #8fb0ff;
+  --color-alert: #ff453a;
+  --color-paper: #f7f7f8;
+  --color-paper-ink: #17171a;
+  /* Text on a surface filled with the primary text colour. */
+  --color-on-hi: #000000;
+  /* A panel set in the opposite theme: white on the black page, and the reverse. */
+  --color-flip: #f5f5f7;
+  --color-flip-ink: #1d1d1f;
+  --color-flip-mid: #56565b;
+
+  --ease-stack: cubic-bezier(0.5, 0, 0, 1);
+}
+
+/*
+ * Chinese and Japanese share most characters but draw many of them
+ * differently, so the fallback font follows the page's lang attribute.
+ */
+:root {
+  --font-cjk: 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans CJK SC';
+
+  /* Details that are not plain colours and differ between the themes. */
+  --edge: inset 0 1px 0 rgb(255 255 255 / 0.08);
+  --pop: 0 16px 40px rgb(0 0 0 / 0.6);
+  --scrim: rgb(0 0 0 / 0.72);
+  --cursor-line: rgb(255 255 255 / 0.24);
+  color-scheme: dark;
+}
+
+/*
+ * The light theme, after the light pages of the reference site: a white page,
+ * cool grey cards and panels on it, near-black text and dark buttons.
+ * The accent and the alert red are deepened so they still read as text on white.
+ */
+:root[data-theme='light'] {
+  --color-ink: #ffffff;
+  --color-panel: #f6f6f9;
+  --color-tile: #f6f6f9;
+  --color-tile-hi: #ececf1;
+  --color-sheet: #ffffff;
+  --color-raised: #eeeef2;
+  --color-control: #222227;
+  --color-control-hi: #3a3a41;
+  --color-on-control: #ffffff;
+  --color-hair: rgb(0 0 0 / 0.08);
+  --color-hair-2: rgb(0 0 0 / 0.18);
+  --color-hi: #111113;
+  --color-mid: #5a5a61;
+  --color-low: #74747b;
+  --color-accent: #2c5fd6;
+  --color-alert: #d92b20;
+  --color-on-hi: #ffffff;
+  --color-flip: #222227;
+  --color-flip-ink: #f5f5f7;
+  --color-flip-mid: #a1a1a6;
+
+  --edge: inset 0 1px 0 rgb(255 255 255 / 0.1);
+  --pop: 0 12px 32px rgb(0 0 0 / 0.14);
+  --scrim: rgb(0 0 0 / 0.36);
+  --cursor-line: rgb(0 0 0 / 0.24);
+  color-scheme: light;
+}
+
+:root:lang(ja) {
+  --font-cjk: 'Hiragino Sans', 'Yu Gothic UI', 'Meiryo', 'Noto Sans CJK JP';
+}
+
+:root:lang(ko) {
+  --font-cjk: 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans CJK KR';
+}
+
+@layer base {
+  html {
+    background: var(--color-ink);
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    color: var(--color-hi);
+    font-size: 15px;
+    line-height: 22px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--color-accent) 30%, transparent);
+  }
+
+  button,
+  a {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  dialog {
+    color: inherit;
+  }
+
+  dialog::backdrop {
+    background: var(--scrim);
+  }
+}
+
+/* The faint edge that lifts a filled control off the page. */
+.edge {
+  box-shadow: var(--edge);
+}
+
+/* A menu or popover floating over the page. */
+.pop {
+  box-shadow: var(--pop);
+}
+
+.menu-in {
+  animation: menu-in 140ms var(--ease-stack) both;
+}
+
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Rolling figures: each digit is a strip of 0 to 9 that slides to its value. */
+.reel {
+  display: inline-flex;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.reel-col {
+  display: inline-block;
+  height: 1em;
+  overflow: hidden;
+}
+
+.reel-strip {
+  display: flex;
+  flex-direction: column;
+  transition: transform 600ms var(--ease-stack);
+  will-change: transform;
+}
+
+.reel-strip > span {
+  display: block;
+  height: 1em;
+  line-height: 1;
+}
+
+/*
+ * The sampling line: it fills once per reporting interval and restarts when a
+ * reading arrives, so its length shows how fresh the figures are. Offline, it
+ * stops full and red.
+ */
+.sample-line {
+  position: relative;
+  display: block;
+  width: 2px;
+  overflow: hidden;
+  background: var(--color-hair-2);
+}
+
+.sample-line > i {
+  position: absolute;
+  inset: 0;
+  background: var(--color-accent);
+  transform-origin: top;
+  animation: sample-fill 2s linear both;
+}
+
+.sample-line[data-state='offline'] > i {
+  animation: none;
+  background: var(--color-alert);
+}
+
+.sample-line[data-state='idle'] > i {
+  animation: none;
+  transform: scaleY(0);
+}
+
+@keyframes sample-fill {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+/* The wall's rotation timer uses the same line, filling over one turn. */
+.turn-line > i {
+  animation-name: sample-fill;
+  animation-timing-function: linear;
+  animation-fill-mode: both;
+}
+
+.turn-line[data-paused='true'] > i {
+  animation-play-state: paused;
+}
+
+/* One entrance for a screen's main content. */
+.rise {
+  animation: rise 500ms var(--ease-stack) both;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Charts */
+.uplot {
+  font-family: inherit;
+}
+
+.u-legend {
+  display: none;
+}
+
+.u-cursor-x {
+  border-right: 1px dashed var(--cursor-line);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reel-strip {
+    transition: none;
+  }
+
+  .sample-line > i,
+  .rise,
+  .menu-in {
+    animation: none;
+  }
+}
+
+/* A map marker's ping: a square outline that widens and fades once for each reading. */
+.node-ping {
+  pointer-events: none;
+  animation: node-ping 900ms var(--ease-stack) both;
+}
+
+@keyframes node-ping {
+  from {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(3);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .node-ping {
+    animation: none;
+    opacity: 0;
+  }
+}

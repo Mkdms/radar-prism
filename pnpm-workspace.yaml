@@ -1,0 +1,10 @@
+packages:
+  - worker
+  - web
+
+# Supply-chain guard: never install a version published in the last 3 days.
+allowBuilds:
+  esbuild: true
+  workerd: true
+
+minimumReleaseAge: 4320
