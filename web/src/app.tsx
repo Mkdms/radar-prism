@@ -7,6 +7,7 @@ import { useT } from './lib/i18n.ts';
 import { connect, getServers, getStatus, useLive } from './lib/live.ts';
 import { usePath } from './lib/router.ts';
 import { AddServer } from './screens/AddServer.tsx';
+import { CveScreen, Cves } from './screens/Cves.tsx';
 import { Login, Setup, Wordmark } from './screens/Auth.tsx';
 import { Nodes } from './screens/Nodes.tsx';
 import { Overview } from './screens/Overview.tsx';
@@ -84,6 +85,7 @@ function Panel({ onSignedOut }: { onSignedOut: () => void }) {
   if (path === '/wall') return <Wall />;
 
   const server = /^\/s\/([0-9a-f]{12})$/.exec(path);
+  const cve = /^\/cves\/(CVE-\d{4}-\d{4,7})$/.exec(path);
   return (
     <>
       <Header path={path} onAdd={() => setAdding(true)} onSignedOut={onSignedOut} />
@@ -93,6 +95,10 @@ function Panel({ onSignedOut }: { onSignedOut: () => void }) {
           <ServerScreen key={server[1]} id={server[1]!} />
         ) : path === '/nodes' ? (
           <Nodes />
+        ) : cve ? (
+          <CveScreen key={cve[1]} id={cve[1]!} />
+        ) : path === '/cves' ? (
+          <Cves />
         ) : path === '/settings' ? (
           <Settings />
         ) : (
@@ -110,22 +116,43 @@ function Header({ path, onAdd, onSignedOut }: { path: string; onAdd: () => void;
   const nav = [
     { to: '/', label: t.navOverview, active: path === '/' || path.startsWith('/s/') },
     { to: '/nodes', label: t.navNodes, active: path === '/nodes' },
+    { to: '/cves', label: t.navCves, active: path.startsWith('/cves') },
     { to: '/wall', label: t.navWall, active: false },
     { to: '/settings', label: t.navSettings, active: path === '/settings' },
   ];
+  // The line under the page you are on. It is as wide as the word and drawn in the text's own colour.
   const links = nav.map((n) => (
     <Link
       key={n.to}
       to={n.to}
       aria-current={n.active ? 'page' : undefined}
-      className={cx('transition-colors duration-150 ease-stack', n.active ? 'text-hi' : 'text-mid hover:text-hi')}
+      className={cx(
+        'relative flex h-10 items-center transition-colors duration-150 ease-stack',
+        'after:absolute after:inset-x-0 after:bottom-0.5 after:h-0.5 after:origin-left after:bg-hi after:transition-transform after:duration-500 after:ease-stack',
+        n.active ? 'text-hi after:scale-x-100' : 'text-mid after:scale-x-0 hover:text-hi',
+      )}
     >
       {n.label}
     </Link>
   ));
+
+  // The header stays put. Once the page has moved under it, it stands on the veil.
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const read = () => setScrolled(window.scrollY > 8);
+    read();
+    window.addEventListener('scroll', read, { passive: true });
+    return () => window.removeEventListener('scroll', read);
+  }, []);
+
   return (
-    <header className="absolute inset-x-0 top-0 z-10">
-      <div className="mx-auto flex h-16 max-w-[1520px] items-center px-6 sm:px-8">
+    <header className="fixed inset-x-0 top-0 z-40">
+      <div className="veil" data-on={scrolled} aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </div>
+      <div className="relative mx-auto flex h-16 max-w-[1520px] items-center px-6 sm:px-8">
         <Link to="/" className="shrink-0 whitespace-nowrap">
           <Wordmark />
         </Link>
@@ -156,7 +183,7 @@ function Header({ path, onAdd, onSignedOut }: { path: string; onAdd: () => void;
           </Button>
         </div>
       </div>
-      <nav className="flex h-10 items-start gap-6 px-6 text-[15px] whitespace-nowrap sm:hidden">{links}</nav>
+      <nav className="relative -mt-2 flex h-12 items-start gap-6 px-6 text-[15px] whitespace-nowrap sm:hidden">{links}</nav>
     </header>
   );
 }

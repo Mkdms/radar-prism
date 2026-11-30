@@ -1,4 +1,5 @@
 import { safeZone } from './billing.ts';
+import { CVE_DEFAULTS, type CveSettings, mergeCveSettings } from './cve.ts';
 import { type Lang, LANGS, webhookUrl } from './notify.ts';
 import { str } from './util.ts';
 
@@ -35,6 +36,8 @@ export interface Settings {
   /** Seconds between an agent's reports, unless the server sets its own. Told to agents as they connect. */
   interval: number;
   rules: Rules;
+  /** The CVE page: whether it is on, what it reads and what it sends messages about. */
+  cve: CveSettings;
 }
 
 export const DEFAULTS: Settings = {
@@ -45,11 +48,12 @@ export const DEFAULTS: Settings = {
   webhook: null,
   interval: 2,
   rules: { offlineAfter: 120, recovered: true, cpu: 0, mem: 0, disk: 90, sustain: 5, traffic: 80, expiry: 7, quota: 80 },
+  cve: CVE_DEFAULTS,
 };
 
 /** Stored settings with any field missing from an older version filled in. */
 export function withDefaults(stored: Partial<Settings> | null): Settings {
-  return { ...DEFAULTS, ...stored, rules: { ...DEFAULTS.rules, ...stored?.rules } };
+  return { ...DEFAULTS, ...stored, rules: { ...DEFAULTS.rules, ...stored?.rules }, cve: { ...DEFAULTS.cve, ...stored?.cve } };
 }
 
 /** What the panel is shown: everything except the bot token itself. */
@@ -135,5 +139,6 @@ export function mergeSettings(current: Settings, patch: Record<string, unknown>)
     if (r.expiry !== undefined) next.rules.expiry = level(r.expiry, 1, 60, 'expiry');
     if (r.quota !== undefined) next.rules.quota = level(r.quota, 50, 99, 'quota');
   }
+  if (patch.cve !== undefined) next.cve = mergeCveSettings(current.cve, patch.cve);
   return token === undefined ? { next } : { next, token };
 }

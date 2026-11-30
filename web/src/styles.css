@@ -102,6 +102,15 @@
   html {
     background: var(--color-ink);
     -webkit-text-size-adjust: 100%;
+    /* Whatever is scrolled to, by a link or by the keyboard, stops below the fixed header. */
+    scroll-padding-top: 80px;
+  }
+
+  /* On a phone the header has a second row, for the navigation. */
+  @media (width < 40rem) {
+    html {
+      scroll-padding-top: 120px;
+    }
   }
 
   body {
@@ -145,6 +154,57 @@
 /* A menu or popover floating over the page. */
 .pop {
   box-shadow: var(--pop);
+}
+
+/*
+ * What the fixed header stands on once the page has moved under it: the page
+ * itself, seen through glass that is thickest at the top edge and gone a little
+ * below the header. There is no line where the header ends.
+ */
+.veil {
+  position: absolute;
+  inset: 0 0 auto;
+  height: calc(100% + 32px);
+  pointer-events: none;
+}
+
+.veil::before,
+.veil > i {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 150ms var(--ease-stack);
+}
+
+.veil[data-on='true']::before,
+.veil[data-on='true'] > i {
+  opacity: 1;
+}
+
+/* The page's own colour, so the words in the header keep their contrast over anything. */
+.veil::before {
+  content: '';
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--color-ink) 86%, transparent) 0%,
+    color-mix(in srgb, var(--color-ink) 72%, transparent) 55%,
+    transparent 100%
+  );
+}
+
+.veil > i:nth-child(1) {
+  backdrop-filter: blur(2px);
+  mask-image: linear-gradient(to bottom, #000 70%, transparent 100%);
+}
+
+.veil > i:nth-child(2) {
+  backdrop-filter: blur(8px);
+  mask-image: linear-gradient(to bottom, #000 50%, transparent 85%);
+}
+
+.veil > i:nth-child(3) {
+  backdrop-filter: blur(24px);
+  mask-image: linear-gradient(to bottom, #000 30%, transparent 70%);
 }
 
 .menu-in {
@@ -277,6 +337,11 @@
   .rise,
   .menu-in {
     animation: none;
+  }
+
+  .veil::before,
+  .veil > i {
+    transition: none;
   }
 }
 

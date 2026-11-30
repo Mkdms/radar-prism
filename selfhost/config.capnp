@@ -38,6 +38,8 @@ const panel :Workerd.Worker = (
     (name = "SELF_HOSTED", text = "true"),
     # Which country an address is in. Read by worker/src/geoip.ts.
     (name = "GEO_DB", data = embed "geo.bin"),
+    # Optional: other addresses to read the CVE sources from, as JSON. See worker/src/cve.ts.
+    (name = "CVE_FEEDS", fromEnvironment = "CVE_FEEDS"),
   ],
   # The key names the database's directory under data/. Changing it starts an empty panel.
   durableObjectNamespaces = [(className = "Hub", uniqueKey = "hub", enableSql = true)],

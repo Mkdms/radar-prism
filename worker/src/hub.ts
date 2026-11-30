@@ -30,6 +30,8 @@ import {
   trafficDelta,
 } from './metrics.ts';
 import { type Delivery, type Gauge, WORDING, bytesText, sendTelegram, sendWebhook } from './notify.ts';
+import { type Cve, digestMessages, exploitedMessage, feedsFrom, forWebhook, kindOf } from './cve.ts';
+import { CveStore } from './cve-store.ts';
 import { type Meter, PACE_MINUTES, type Watch, allowance, judge, meterAt, perDay, share, used } from './quota.ts';
 import { type Settings, mergeSettings, visible, withDefaults } from './settings.ts';
 import {
@@ -100,6 +102,21 @@ ALTER TABLE sessions ADD COLUMN who TEXT;
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, who TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS alerts (key TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
 `,
+  // Vulnerabilities gathered from public sources, for the CVE page. See cve.ts for what the columns hold.
+  `
+CREATE TABLE IF NOT EXISTS cves (
+  id TEXT PRIMARY KEY, published INTEGER NOT NULL, seen INTEGER NOT NULL,
+  title TEXT NOT NULL, title_rank INTEGER NOT NULL, summary TEXT NOT NULL,
+  severity TEXT NOT NULL, score REAL, cvss TEXT NOT NULL,
+  exploited INTEGER NOT NULL, kev TEXT, sources INTEGER NOT NULL, told INTEGER NOT NULL) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS cves_published ON cves (published DESC, id DESC);
+`,
+  // What is looked for every hour and half hour, the CVEs not yet told and the exploited ones, is a small part
+  // of the table. With an index of just those rows the looking reads them and not all the rows there are.
+  `
+CREATE INDEX IF NOT EXISTS cves_untold ON cves (published DESC, id DESC) WHERE told & 1 = 0;
+CREATE INDEX IF NOT EXISTS cves_exploited ON cves (exploited) WHERE exploited > 0;
+`,
 ];
 
 type Attachment = { k: 'agent'; id: string } | { k: 'browser'; sid: string; exp: number } | { k: 'public' };
@@ -144,8 +161,10 @@ const INTERVAL_HEADER = 'X-Prism-Interval';
  * this object. It keeps the latest reading of each server in memory, relays
  * readings to dashboards as they arrive, and stores per-minute history.
  *
- * It uses no timers, so it can hibernate between messages: minute rows are
- * written when the first reading of a new minute arrives.
+ * It keeps no timers running, so it can hibernate between messages: minute
+ * rows are written when the first reading of a new minute arrives. Its one
+ * alarm is set only when there is something to wait for: a server that went
+ * quiet, or, with the CVE page on, the next reading of its sources.
  */
 export class Hub extends DurableObject<Env> {
   private readonly sql: SqlStorage;
@@ -171,11 +190,15 @@ export class Hub extends DurableObject<Env> {
   private pace: number[] = [];
   private paceMark: { minute: number; used: number } | null = null;
   private quotaWatch: Watch = { over: 0, under: 0 };
+  private readonly cves: CveStore;
+  /** When the CVE sources were last read because someone asked. */
+  private cveAsked = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.migrate();
+    this.cves = new CveStore(this.sql, (k) => this.meta(k), (k, v) => this.setMeta(k, v), feedsFrom(env.CVE_FEEDS));
     // Dashboards keep idle connections open with "ping"; answering here does not wake the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
@@ -250,6 +273,10 @@ export class Hub extends DurableObject<Env> {
     if (path === '/api/recent' && method === 'GET') return json(Object.fromEntries(this.recent));
     if (path === '/api/traffic' && method === 'GET') return this.traffic();
     if (path === '/api/quota' && method === 'GET' && !this.selfHosted) return json(this.quota());
+    if (path === '/api/cves' && method === 'GET') return this.cveList(url);
+    if (path === '/api/cves/refresh' && method === 'POST') return this.cveRefresh(req);
+    const cve = /^\/api\/cves\/(CVE-\d{4}-\d{4,7})$/.exec(path);
+    if (cve && method === 'GET') return this.cveDetail(cve[1]!);
 
     const m = /^\/api\/servers\/([0-9a-f]{12})(\/token)?$/.exec(path);
     if (m) {
@@ -712,7 +739,7 @@ export class Hub extends DurableObject<Env> {
     );
     this.flush(); // nothing may arrive for a long time: keep what this minute has so far
     this.broadcast({ type: 'offline', id, lastSeen: now });
-    this.scheduleOfflineCheck(ws);
+    this.arm(ws);
   }
 
   private broadcast(msg: { type: string; [field: string]: unknown }): void {
@@ -873,26 +900,43 @@ export class Hub extends DurableObject<Env> {
     if (!next.publicPage) for (const ws of this.ctx.getWebSockets('public')) hangUp(ws, 'the status page was turned off');
     // A new interval reaches an agent when it connects, so every agent is asked to connect again: back within seconds.
     if (paced) for (const ws of this.ctx.getWebSockets('agent')) hangUp(ws, 'the report interval changed');
-    // A channel that was just added should hear about servers that are already gone.
-    this.scheduleOfflineCheck();
+    // A channel that was just added should hear about servers that are already gone,
+    // and CVE sources that were just turned on should be read without waiting.
+    this.arm();
   }
 
   // ----------------------------------------------------------------- alerts
 
   /** Sends a message through every channel that is set up. Failures go to the log, never to the caller. */
   private async notify(text: string, kind: string, server: string | null): Promise<Delivery[]> {
+    return this.notifyParts([text], kind, server);
+  }
+
+  /**
+   * A message that may run to several parts, as a long CVE digest does: Telegram
+   * gets them one after another, a webhook gets them as one, with whatever the
+   * message is about as data.
+   */
+  private async notifyParts(parts: string[], kind: string, server: string | null, more: Record<string, unknown> = {}): Promise<Delivery[]> {
     const s = this.settings();
     const jobs: Promise<Delivery>[] = [];
     if (s.telegram) {
       const { chat, token } = s.telegram;
       jobs.push(
         unseal(token, this.env.APP_SECRET).then(
-          (clear) => sendTelegram(clear, chat, text),
+          async (clear) => {
+            let sent: Delivery = { channel: 'telegram', ok: true, detail: '' };
+            for (const part of parts) {
+              sent = await sendTelegram(clear, chat, part);
+              if (!sent.ok) break;
+            }
+            return sent;
+          },
           (): Delivery => ({ channel: 'telegram', ok: false, detail: 'token cannot be read' }),
         ),
       );
     }
-    if (s.webhook) jobs.push(sendWebhook(s.webhook, text, kind, server));
+    if (s.webhook) jobs.push(sendWebhook(s.webhook, parts.join('\n\n'), kind, server, more));
     const results = await Promise.all(jobs);
     for (const r of results) if (!r.ok) this.log('notify_failed', `${r.channel} ${r.detail}`);
     return results;
@@ -934,21 +978,39 @@ export class Hub extends DurableObject<Env> {
     return true;
   }
 
-  /** Arms the alarm for the moment the next silent server will have been gone long enough to report. */
-  private scheduleOfflineCheck(closing?: WebSocket): void {
+  /** The moment the next silent server will have been gone long enough to report, in seconds. Infinity when there is none to wait for. */
+  private nextOfflineCheck(closing?: WebSocket): number {
     const after = this.settings().rules.offlineAfter;
-    if (!after || !this.canAlert()) return;
+    if (!after || !this.canAlert()) return Infinity;
     let next = Infinity;
     for (const r of this.sql.exec<{ id: string; last_seen: number }>('SELECT id, last_seen FROM servers WHERE last_seen IS NOT NULL').toArray()) {
       if (this.online(r.id, closing) || this.standing().has('offline:' + r.id)) continue;
       next = Math.min(next, r.last_seen + after);
     }
+    return next;
+  }
+
+  /** Sets the alarm for whatever comes first: a silent server to check on, or a CVE source to read. */
+  private arm(closing?: WebSocket): void {
+    const next = Math.min(this.nextOfflineCheck(closing), this.cves.nextDue(this.settings().cve) ?? Infinity);
     if (next !== Infinity) this.ctx.waitUntil(this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, next * 1000)));
   }
 
-  /** The only alarm this object sets: time to see whether a server that went quiet is still gone. */
+  /** The object's one alarm. It rings for either reason in arm(), and both are looked at each time. */
   async alarm(): Promise<void> {
     this.meter().calls++;
+    this.checkOffline();
+    try {
+      await this.readCves(false);
+    } catch (e) {
+      // An alarm that throws is rung again at once. A source that fails is tried again at its own pace instead.
+      console.error(e);
+    }
+    this.arm();
+  }
+
+  /** Reports each server that has been silent for long enough. */
+  private checkOffline(): void {
     const s = this.settings();
     const after = s.rules.offlineAfter;
     if (!after || !this.canAlert()) return;
@@ -962,7 +1024,74 @@ export class Hub extends DurableObject<Env> {
         this.alert(WORDING[s.lang].offline(title, Math.max(1, Math.round((now - r.last_seen) / 60))), 'offline', title);
       }
     }
-    this.scheduleOfflineCheck();
+  }
+
+  // ------------------------------------------------------------------- CVEs
+
+  /**
+   * Reads the CVE sources that are due and sends what there is to send: a
+   * message at once for each CVE newly known to be exploited, and at most once
+   * an hour a digest of the new ones, for the kinds the admin asked to hear of.
+   * When forced, by the page's refresh, the digest does not wait for its hour.
+   */
+  private async readCves(force: boolean): Promise<void> {
+    const s = this.settings();
+    if (!s.cve.on) return;
+    const exploited = await this.cves.read(s.cve, nowSec(), force);
+    const fresh = this.cves.takeDigest(nowSec(), force).filter((c) => s.cve.push.includes(kindOf(c)));
+    if (!this.canAlert()) return;
+    const w = WORDING[s.lang].cve;
+    const data = (list: Cve[]): Record<string, unknown> => ({ cves: list.map(forWebhook) });
+    if (s.cve.push.includes('exploited')) {
+      for (const c of exploited) await this.notifyParts([exploitedMessage(w, c)], 'cve_exploited', null, data([c]));
+    }
+    if (fresh.length) await this.notifyParts(digestMessages(w, fresh), 'cve', null, data(fresh));
+  }
+
+  private cveList(url: URL): Response {
+    const q = url.searchParams;
+    const s = this.settings().cve;
+    const kind = q.get('kind') ?? '';
+    if (kind && !['exploited', 'critical', 'high', 'medium', 'low', 'unscored'].includes(kind)) throw new HttpError(400, 'unknown kind');
+    const whole = (v: string | null, fallback: number, max: number): number => (v && /^\d{1,6}$/.test(v) ? Math.min(Math.max(1, Number(v)), max) : fallback);
+    const page = this.cves.list({ kind, source: q.get('source') ?? '', search: str(q.get('q'), 64).trim(), page: whole(q.get('page'), 1, 1e6), size: whole(q.get('size'), 20, 50) });
+    return json({ settings: s, ...page, counts: this.cves.counts(), standing: this.cves.standing(), canPush: this.canAlert() });
+  }
+
+  /**
+   * One CVE in full: what the list keeps, and what the NVD has beyond that,
+   * which is asked for now. Without the NVD among the sources only the first
+   * is given, with the reason, for the panel connects to nothing it was not told to.
+   */
+  private async cveDetail(id: string): Promise<Response> {
+    const s = this.settings().cve;
+    const stored = this.cves.view(id);
+    let detail = null;
+    let missing = '';
+    if (!s.on || !s.sources.includes('nvd')) missing = 'off';
+    else {
+      try {
+        detail = await this.cves.detail(id, nowSec());
+        if (!detail) missing = 'unknown';
+      } catch (e) {
+        missing = e instanceof Error ? e.message : 'failed';
+      }
+    }
+    if (!stored && !detail) throw new HttpError(404, 'no such CVE');
+    // After asking: the answer may have brought the list's record a score.
+    return json({ cve: this.cves.view(id), detail, missing });
+  }
+
+  /** Reads every source now, for someone who has just turned the page on or wants it fresh. */
+  private async cveRefresh(req: Request): Promise<Response> {
+    if (!this.settings().cve.on) throw new HttpError(409, 'the CVE page is off');
+    const now = nowSec();
+    if (now - this.cveAsked < 30) throw new HttpError(429, 'the sources were read a moment ago');
+    this.cveAsked = now;
+    await this.readCves(true);
+    this.arm();
+    this.log('cve_refresh', '', req);
+    return json({ ok: true, standing: this.cves.standing() });
   }
 
   /**

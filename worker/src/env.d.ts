@@ -16,4 +16,6 @@ interface Env {
   SELF_HOSTED?: string;
   /** The table of address ranges and their countries, on a server of one's own. See geoip.ts. */
   GEO_DB?: ArrayBuffer;
+  /** Other addresses to read the CVE sources from, as JSON: {"radar": "...", "nvd": "...", "kev": "..."}. For a mirror, or a test. */
+  CVE_FEEDS?: string;
 }

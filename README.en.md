@@ -33,6 +33,7 @@ Run the panel for free on Cloudflare, or with Docker on a server of your own.
   - [Option 2: your own server](#option-2-your-own-server)
 - [Add a server](#add-a-server)
 - [How a server's region is found](#how-a-servers-region-is-found)
+- [The CVE page](#the-cve-page)
 - [Maintenance](#maintenance)
 - [Resource use](#resource-use)
 - [Security](#security)
@@ -54,7 +55,7 @@ Three decisions shape it:
 
 1. **The agent only reports.** It listens on no port, runs nothing the panel sends, and never updates itself. A compromised panel is not a compromised fleet. That is why there is no web terminal, no remote command and no file manager here.
 2. **The panel does not need a machine of its own.** It can run entirely on Cloudflare's free plan. Without Cloudflare, the same code runs with Docker on any server.
-3. **The data stays with you.** No third-party analytics, and the pages load nothing from outside. The only connections the panel makes outward are the Telegram or webhook alerts you set up.
+3. **The data stays with you.** No third-party analytics, and the pages load nothing from outside. The panel connects outward for two things only, both yours to turn on: the Telegram or webhook alerts you set up, and reading public sources at intervals once you turn on the [CVE page](#the-cve-page).
 
 ## Features
 
@@ -64,6 +65,7 @@ Three decisions shape it:
 | **History** | Live, 1 hour, 6 hours, 24 hours, 7 days, 30 days. Per-minute data is kept 3 days, per-hour data 400 days |
 | **Traffic and renewal** | A monthly allowance, a reset day and four ways of counting (down plus up, the larger of the two, down only, up only). Shows what is left and the renewal date, in red when it is near |
 | **Alerts** | Offline; CPU, memory or disk over a threshold for a while; traffic running out; renewal coming up. Sent by Telegram or a webhook, with an optional message on recovery |
+| **CVEs** | Optional and off by default. CVEs from three sources, Cloudflare Radar, the NVD and CISA KEV: a list to filter and search, a page for each CVE, one row for the CVEs that came out together for one product, a digest of new ones by severity, and a message at once for one that is being exploited. Every entry names its sources |
 | **Views** | Cards or a table, filtered by category and country; a node map; a wall display for a big screen; an optional public status page (off by default, showing only names, online state and load) |
 | **Account security** | Password plus an authenticator code (TOTP), recovery codes, throttled sign-in, a list of signed-in devices, an audit log |
 | **System details** | Distribution, kernel, processor, virtualization (KVM, Hyper-V, VMware, LXC, OpenVZ and others), agent version and a note when a newer one exists |
@@ -79,6 +81,7 @@ Left out on purpose: a web terminal, remote commands, remote file management, pl
 | <img src="docs/images/en/overview-light.png" alt="Overview, light"> | <img src="docs/images/en/overview-dark.png" alt="Overview, dark"> |
 | <img src="docs/images/en/server-light.png" alt="A server, light"> | <img src="docs/images/en/server-dark.png" alt="A server, dark"> |
 | <img src="docs/images/en/nodes-light.png" alt="Node map, light"> | <img src="docs/images/en/nodes-dark.png" alt="Node map, dark"> |
+| <img src="docs/images/en/cves-light.png" alt="CVEs, light"> | <img src="docs/images/en/cves-dark.png" alt="CVEs, dark"> |
 | <img src="docs/images/en/wall-light.png" alt="Wall display, light"> | <img src="docs/images/en/wall-dark.png" alt="Wall display, dark"> |
 | <img src="docs/images/en/login-light.png" alt="Sign-in, light"> | <img src="docs/images/en/login-dark.png" alt="Sign-in, dark"> |
 
@@ -261,6 +264,25 @@ In none of these does the panel send an agent's address to a third party, and it
 
 The built-in table is `geo-whois-asn-country` from [ip-location-db](https://github.com/sapics/ip-location-db), compiled from the regional internet registries' public records and released under CC0. Packed, it is about 4 MB. Its edition is fixed with the image and it never updates itself over the network. Data of this kind is wrong for some data centres: of 17 data-centre addresses checked, it placed 15 correctly. When a region is wrong, pick the country by hand on the server's page under Edit; after that the lookup no longer overrides it. Addresses on private networks are not looked up.
 
+## The CVE page
+
+The CVEs page gathers vulnerabilities as they are published. It is off by default: open it, tick the sources and turn it on.
+
+| Source | What it gives | License |
+|---|---|---|
+| [Cloudflare Radar](https://radar.cloudflare.com/zero-wire/cves) | The 100 newest CVEs, with a title and a score | CC BY-NC 4.0: credit required, no commercial use |
+| [NVD](https://nvd.nist.gov/) | Every CVE, scores given later, and the details of each | Public domain |
+| [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | Vulnerabilities known to be exploited, with what CISA asks to be done | Public domain |
+
+- **The list**: one entry per CVE, naming the sources it came from. Filter by severity, by being exploited, by source; search ids and text; in pages. CVEs are kept 60 days, exploited ones a year.
+- **Batches**: an audit often ends in seven or eight CVEs for one product, published in the same minute. CVEs published within 30 minutes of each other whose titles name the same product are folded into one row: the product, how many, how many of each severity, and the highest score among them. It opens in place to the entries. The name is read from the titles, so CVEs whose titles do not name the product are left as they are.
+- **A CVE's page**: affected products and versions, every score with its vector, weaknesses, references. These come from the NVD, asked when the page is opened.
+- **Messages**: one at once for a CVE newly listed as exploited; for the rest a digest once an hour, grouped by severity, each entry with its sources and a link. A CVE with no score waits up to a day for one. Which kinds are sent is yours to pick.
+- **Limits**: the panel does not know what software your servers run, so it cannot say which of them a CVE affects. For commercial use, leave Cloudflare Radar unticked.
+- **On Cloudflare's free plan**: about 100 requests and about 10,000 database rows written a day (the plan allows 100,000 of each), and reads within the 5 million rows a day it allows. These are estimates from the code, not measured on a real account.
+
+The sources are read every 15 minutes (Radar), 30 minutes (NVD) and 2 hours (CISA). Nothing of yours is sent to them. A webhook receives the CVEs as data as well as text, under `cves`, with `kind` set to `cve` or `cve_exploited`. How batches are told, and how that was checked against real CVEs, is in [docs/cve.md](docs/cve.md) (in Chinese).
+
 ## Maintenance
 
 | | Cloudflare | Your own server |
@@ -360,6 +382,7 @@ The detailed guides are in Chinese for now:
 - [Deploying to Cloudflare](docs/cloudflare.md): allowances, secrets, Cloudflare Access, removing the deployment
 - [Deploying to your own server](docs/self-hosting.md): the three ways with DNS at Cloudflare, updating, backup and moving, your own reverse proxy, building from source, what was and was not tested
 - [The agent](docs/agent.md): the install script, tested systems, the security boundary, resource use, report interval
+- [The CVE page](docs/cve.md): the three sources, how they are merged, how batches are folded, messages, licenses, what the panel connects to and what it uses
 - [Development](docs/development.md): layout, running and testing
 
 ## Development
@@ -381,6 +404,7 @@ pnpm test           # unit and end-to-end tests
 - [React](https://react.dev), [Tailwind CSS](https://tailwindcss.com), [uPlot](https://github.com/leeoniya/uPlot), [Lucide](https://lucide.dev) and [Pretendard](https://github.com/orioncactus/pretendard): the interface.
 - [Natural Earth](https://www.naturalearthdata.com), through [world-atlas](https://github.com/topojson/world-atlas): the map's outlines.
 - [ip-location-db](https://github.com/sapics/ip-location-db): the table of addresses built into the self-hosted image.
+- [Cloudflare Radar](https://radar.cloudflare.com/zero-wire/cves), the [NVD](https://nvd.nist.gov/) and [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog): the data on the CVE page. This product uses the NVD API but is not endorsed or certified by the NVD.
 - [Caddy](https://caddyserver.com): HTTPS for the self-hosted panel.
 
 ## License

@@ -33,6 +33,7 @@
   - [方式二：自己的 VPS](#方式二自己的-vps)
 - [添加服务器](#添加服务器)
 - [服务器的地区是怎么确定的](#服务器的地区是怎么确定的)
+- [漏洞订阅（CVE）](#漏洞订阅cve)
 - [日常维护](#日常维护)
 - [资源占用](#资源占用)
 - [安全边界](#安全边界)
@@ -54,7 +55,7 @@ Radar Prism 用来看自己手上那些服务器的状态：在不在线、CPU �
 
 1. **Agent 只上报。** 它不监听端口，不执行面板发来的任何东西，也不会自己更新。面板被攻破不等于服务器被攻破。因此这里没有网页终端、远程命令和文件管理。
 2. **面板不必占一台机器。** 它可以整个跑在 Cloudflare 的免费套餐上；不想用 Cloudflare 时，同一份代码用 Docker 跑在任何一台 VPS 上。
-3. **数据只在你自己手里。** 没有第三方统计，页面不加载任何外部资源。面板唯一向外的连接是你自己配置的 Telegram 或 Webhook 通知。
+3. **数据只在你自己手里。** 没有第三方统计，页面不加载任何外部资源。面板向外的连接只有两类，都由你决定开不开：你配置的 Telegram 或 Webhook 通知，以及开启[漏洞订阅](#漏洞订阅cve)后对公开数据源的定时读取。
 
 ## 特性
 
@@ -64,6 +65,7 @@ Radar Prism 用来看自己手上那些服务器的状态：在不在线、CPU �
 | **历史曲线** | 实时、1 小时、6 小时、24 小时、7 天、30 天。分钟级数据保留 3 天，小时级保留 400 天 |
 | **流量与到期** | 每月流量额度、重置日、四种计费方式（双向相加、取较大值、只算下行、只算上行）；显示剩余流量和到期日，临近到期变红 |
 | **告警** | 离线、CPU / 内存 / 硬盘持续超阈值、流量快用完、即将到期；经 Telegram 或 Webhook 发出，恢复时可再通知一次 |
+| **漏洞订阅** | 可选，默认关闭。汇集 Cloudflare Radar、NVD、CISA KEV 三个来源的 CVE：列表、筛选、搜索、每条的详情；同一产品同一批公开的折叠成一行；新漏洞按严重级汇总推送，已被实际利用的立即推送，每条标明来源 |
 | **展示** | 卡片和表格两种视图，按分类和国家筛选；节点地图；适合投屏的大屏；可选的公开状态页（默认关闭，只显示名称、在线状态和占用） |
 | **账号安全** | 密码加两步验证（TOTP）、恢复码、登录限速、查看和退出其他登录设备、操作日志 |
 | **系统信息** | 发行版、内核、处理器、虚拟化类型（KVM、Hyper-V、VMware、LXC、OpenVZ 等）、Agent 版本和可更新提示 |
@@ -79,6 +81,7 @@ Radar Prism 用来看自己手上那些服务器的状态：在不在线、CPU �
 | <img src="docs/images/overview-light.png" alt="概览，亮色"> | <img src="docs/images/overview-dark.png" alt="概览，暗色"> |
 | <img src="docs/images/server-light.png" alt="服务器详情，亮色"> | <img src="docs/images/server-dark.png" alt="服务器详情，暗色"> |
 | <img src="docs/images/nodes-light.png" alt="节点分布，亮色"> | <img src="docs/images/nodes-dark.png" alt="节点分布，暗色"> |
+| <img src="docs/images/cves-light.png" alt="漏洞，亮色"> | <img src="docs/images/cves-dark.png" alt="漏洞，暗色"> |
 | <img src="docs/images/wall-light.png" alt="大屏，亮色"> | <img src="docs/images/wall-dark.png" alt="大屏，暗色"> |
 | <img src="docs/images/login-light.png" alt="登录，亮色"> | <img src="docs/images/login-dark.png" alt="登录，暗色"> |
 
@@ -261,6 +264,25 @@ HTTPS 有两种接法：
 
 内置的地址库是 [ip-location-db](https://github.com/sapics/ip-location-db) 的 `geo-whois-asn-country`，由各地区互联网注册机构的公开记录汇编而成，以 CC0 发布，打包后约 4 MB。它的版本随镜像固定，不会自己联网更新。这类数据对少数机房会判断错：抽查 17 个机房地址，对了 15 个。识别错了在服务器页面点"编辑"手选即可，手选之后不会再被自动识别覆盖。内网地址不查。
 
+## 漏洞订阅（CVE）
+
+顶部导航的"漏洞"页把新公开的 CVE 汇集到一处。默认关闭，在那一页勾选来源后开启。
+
+| 来源 | 提供什么 | 许可 |
+|---|---|---|
+| [Cloudflare Radar](https://radar.cloudflare.com/zero-wire/cves) | 最新公开的 100 条，带标题和评分 | CC BY-NC 4.0：需署名，不可商用 |
+| [NVD](https://nvd.nist.gov/) | 全部 CVE、之后补上的评分，以及每条的详情 | 公共领域 |
+| [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | 已被实际利用的漏洞清单，附处置要求 | 公共领域 |
+
+- **列表**：同一条 CVE 合并成一条，写明来自哪些来源。按严重级、是否已被利用、来源筛选，按编号或文字搜索，分页显示。保留 60 天，已被利用的保留一年。
+- **成批的折叠**：一次审计常常一口气公开同一产品的七八条 CVE。公开时间相差不到 30 分钟、标题里是同一个产品名的，折叠成一行，显示产品名、条数、各严重级的数量和其中最高的评分，点开就是原来的每一条。产品名是从标题里读出来的，标题没写产品的不会折叠。
+- **详情**：点标题进入，有受影响的产品和版本、每个评分和它的向量、缺陷类型、参考资料。
+- **推送**：已被利用的立即发；其余每小时汇总一条，按严重级分组，每条带来源和链接。还没评分的最多等一天，等到评分再归类。推哪些类别可以选。
+- **边界**：面板不知道你的服务器装了什么软件，所以不会判断"哪台机器受影响"。商业用途不要勾选 Cloudflare Radar。
+- **在 Cloudflare 免费套餐上的用量**：每天约 100 次请求、约一万行数据库写入（免费额度各 10 万），读取在额度（每天 500 万行）之内。这是按代码估算的，没有在真实账号上量过。
+
+读取间隔、合并规则、折叠的判断规则和实测结果、Webhook 的数据格式、换用镜像地址等见 [docs/cve.md](docs/cve.md)。
+
 ## 日常维护
 
 | | Cloudflare | 自己的 VPS |
@@ -342,6 +364,7 @@ Cloudflare 免费套餐受每日请求额度限制：每 2 秒上报约 40 台�
 - [部署到 Cloudflare](docs/cloudflare.md)：额度、密钥、Cloudflare Access、取消部署
 - [部署到自己的 VPS](docs/self-hosting.md)：Cloudflare 上的三种接法、更新、备份和搬家、自己的反向代理、从源码构建
 - [Agent](docs/agent.md)：安装脚本、实测过的系统、安全边界、资源占用、上报间隔
+- [漏洞订阅](docs/cve.md)：三个数据源、合并规则、成批折叠、推送、许可、对外连接和额度
 - [本机开发](docs/development.md)：目录结构、运行和测试
 
 ## 开发
@@ -365,6 +388,7 @@ pnpm test           # 单元测试和端到端测试
 - [React](https://react.dev)、[Tailwind CSS](https://tailwindcss.com)、[uPlot](https://github.com/leeoniya/uPlot)、[Lucide](https://lucide.dev)、[Pretendard](https://github.com/orioncactus/pretendard)：界面。
 - [Natural Earth](https://www.naturalearthdata.com)（经 [world-atlas](https://github.com/topojson/world-atlas)）：地图轮廓。
 - [ip-location-db](https://github.com/sapics/ip-location-db)：自建版内置的地址库。
+- [Cloudflare Radar](https://radar.cloudflare.com/zero-wire/cves)、[NVD](https://nvd.nist.gov/)、[CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)：漏洞订阅的数据。本产品使用 NVD API，但未获得 NVD 的认可或认证。
 - [Caddy](https://caddyserver.com)：自建版的 HTTPS。
 
 ## 许可

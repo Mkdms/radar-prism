@@ -5,7 +5,7 @@
 | 目录 | 内容 |
 |---|---|
 | `agent/` | Go 写的 Agent。采集并通过 WebSocket 上报，只上报，不接收任何命令 |
-| `worker/` | 面板后端：一个 Worker 加一个 Durable Object。登录（密码 + TOTP）、服务器管理、实时转发、历史存储、告警通知、流量周期、公开状态页、操作日志、备份 |
+| `worker/` | 面板后端：一个 Worker 加一个 Durable Object。登录（密码 + TOTP）、服务器管理、实时转发、历史存储、告警通知、流量周期、公开状态页、操作日志、备份、漏洞订阅（`cve.ts` 解析和合并，`cve-batch.ts` 成批折叠的规则，`cve-store.ts` 读取和存储） |
 | `web/` | 面板前端：React + Tailwind，图表用 uPlot。构建产物由面板当静态文件发出 |
 | `selfhost/` | 在自己的服务器上运行面板用的文件：workerd 的配置、容器入口脚本、`compose.yaml` 和 `Caddyfile`、`compose.tunnel.yaml` |
 | `scripts/` | 构建和发布脚本、本机演示数据、安装脚本的测试 |

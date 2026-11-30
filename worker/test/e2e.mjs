@@ -141,7 +141,7 @@ const totp = (secret, offsetMs = 0) =>
 const wrongCode = (code) => String((Number(code) + 1) % 1_000_000).padStart(6, '0');
 
 /** The panel as it runs on a server of one's own: workerd, the built dist/selfhost and two secrets in the environment. */
-function startSelfHosted(state) {
+function startSelfHosted(state, feeds) {
   const wranglerPackage = createRequire(join(workerDir, 'package.json')).resolve('wrangler/package.json');
   const workerd = createRequire(wranglerPackage)('workerd').default;
   // As shipped, the panel may only connect to public addresses. The webhook these checks listen on is on this machine.
@@ -151,27 +151,37 @@ function startSelfHosted(state) {
   writeFileSync(join(selfhostDir, 'config.e2e.capnp'), allowed);
   return spawn(workerd, ['serve', '--experimental', 'config.e2e.capnp', '-s', `http=127.0.0.1:${PORT}`, '-d', `data=${state}`], {
     cwd: selfhostDir,
-    env: { ...process.env, SETUP_TOKEN: setupToken, APP_SECRET: randomBytes(32).toString('base64') },
+    env: { ...process.env, SETUP_TOKEN: setupToken, APP_SECRET: randomBytes(32).toString('base64'), CVE_FEEDS: feeds },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
 
 async function main() {
   const state = mkdtempSync(join(tmpdir(), 'radar-prism-e2e-'));
-  const wrangler = SELFHOST
-    ? startSelfHosted(state)
-    : spawn(
-        process.execPath,
-        [join(workerDir, 'node_modules', 'wrangler', 'bin', 'wrangler.js'), 'dev', '--port', String(PORT), '--ip', '127.0.0.1', '--persist-to', state, ...(QUOTA ? ['--var', `QUOTA_REQUESTS:${QUOTA}`] : [])],
-        { cwd: workerDir, env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'] },
-      );
-  children.push(wrangler);
-  let workerLog = '';
-  wrangler.stdout.on('data', (d) => (workerLog += d));
-  wrangler.stderr.on('data', (d) => (workerLog += d));
 
+  // One small server on this machine stands in for everything the panel reaches out to:
+  // the webhook that alerts are sent to, and the three sources the CVE page reads.
   const hooked = [];
+  const cveSources = { radar: { items: [] }, nvd: [], nvdById: [], kev: [], asked: { radar: 0, nvd: 0, kev: 0 }, nvdQueries: [], version: 1 };
   const hook = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const source = /^\/cve\/(radar|nvd|kev)$/.exec(url.pathname)?.[1];
+    if (source) {
+      cveSources.asked[source]++;
+      const tag = `"v${cveSources.version}"`;
+      if (source !== 'nvd' && req.headers['if-none-match'] === tag) return res.writeHead(304).end();
+      // The NVD is asked two ways: for everything in a period, and for one CVE by name.
+      const named = url.searchParams.get('cveId');
+      if (source === 'nvd' && !named) cveSources.nvdQueries.push(url.search);
+      const nvd = named ? cveSources.nvdById.filter((c) => c.id === named) : cveSources.nvd;
+      const body =
+        source === 'radar'
+          ? cveSources.radar
+          : source === 'nvd'
+            ? { resultsPerPage: nvd.length, startIndex: 0, totalResults: nvd.length, vulnerabilities: nvd.map((cve) => ({ cve })) }
+            : { title: 'CISA Catalog of Known Exploited Vulnerabilities', vulnerabilities: cveSources.kev };
+      return res.writeHead(200, { 'Content-Type': 'application/json', ETag: tag }).end(JSON.stringify(body));
+    }
     let body = '';
     req.on('data', (d) => (body += d));
     req.on('end', () => {
@@ -181,6 +191,19 @@ async function main() {
   });
   await new Promise((done) => hook.listen(0, '127.0.0.1', done));
   const hookUrl = `http://127.0.0.1:${hook.address().port}/hook`;
+  const feeds = JSON.stringify(Object.fromEntries(['radar', 'nvd', 'kev'].map((s) => [s, `http://127.0.0.1:${hook.address().port}/cve/${s}`])));
+
+  const wrangler = SELFHOST
+    ? startSelfHosted(state, feeds)
+    : spawn(
+        process.execPath,
+        [join(workerDir, 'node_modules', 'wrangler', 'bin', 'wrangler.js'), 'dev', '--port', String(PORT), '--ip', '127.0.0.1', '--persist-to', state, '--var', `CVE_FEEDS:${feeds}`, ...(QUOTA ? ['--var', `QUOTA_REQUESTS:${QUOTA}`] : [])],
+        { cwd: workerDir, env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' }, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+  children.push(wrangler);
+  let workerLog = '';
+  wrangler.stdout.on('data', (d) => (workerLog += d));
+  wrangler.stderr.on('data', (d) => (workerLog += d));
 
   try {
     let ready = false;
@@ -565,6 +588,161 @@ async function main() {
     );
     check('and only once', hooked.filter((h) => h.kind === 'offline').length === 1, hooked.length);
 
+    console.log('CVE page');
+    const today = new Date().toISOString();
+    const ymd = today.slice(0, 10);
+    const radarItem = (id, title, cve = {}) => ({ id, title: `${id}: ${title}`, summary: `${title}, at length.`, date_published: today, _cve: { id, ...cve } });
+    const nvdCve = (id, text, metrics = {}, more = {}) => ({ id, published: today.slice(0, 23), vulnStatus: 'Received', descriptions: [{ lang: 'en', value: text }], metrics, ...more });
+    const v31 = (score, word) => ({ cvssMetricV31: [{ type: 'Primary', cvssData: { version: '3.1', baseScore: score, baseSeverity: word } }] });
+    const kevEntry = (id, name) => ({ cveID: id, vendorProject: 'OSGeo', product: 'GeoServer', vulnerabilityName: name, dateAdded: ymd, shortDescription: `${name}.`, requiredAction: 'Apply the update.', dueDate: '2099-01-01', knownRansomwareCampaignUse: 'Unknown' });
+    cveSources.radar.items = [radarItem('CVE-2026-900001', 'Router heap overflow', { severity: 'CRITICAL', score: 9.8, cvss_version: '3.1' }), radarItem('CVE-2026-900002', 'Nobody has scored this')];
+    cveSources.nvd = [nvdCve('CVE-2026-900001', 'A heap overflow in a router. More words.', v31(9.8, 'CRITICAL')), nvdCve('CVE-2026-900003', 'GeoServer evaluates property names as code.', v31(8.8, 'HIGH'))];
+    cveSources.kev = [kevEntry('CVE-2026-900003', 'OSGeo GeoServer Eval Injection Vulnerability'), { ...kevEntry('CVE-2021-900009', 'Something from years ago'), dateAdded: '2021-11-03' }];
+
+    // The list comes as rows, each one CVE or a batch of them. Most checks are about the CVEs, whatever row they are in.
+    const cvesIn = (data) => (data?.rows ?? []).flatMap((row) => row.items);
+    r = await api('GET', '/api/cves');
+    check('the CVE page is off from the start, and has read nothing', r.status === 200 && r.data.settings.on === false && r.data.rows.length === 0 && Object.values(cveSources.asked).every((n) => n === 0), [r.data?.settings, cveSources.asked]);
+    r = await api('POST', '/api/cves/refresh');
+    check('while it is off there is nothing to refresh', r.status === 409, r.status);
+    r = await api('PUT', '/api/settings', { cve: { sources: ['radar', 'somewhere else'] } });
+    check('an unknown CVE source is refused', r.status === 400, r.status);
+    const hooksBefore = hooked.length;
+    r = await api('PUT', '/api/settings', { cve: { on: true } });
+    check('turning it on keeps all three sources and every kind of message', r.status === 200 && r.data.cve.on === true && r.data.cve.sources.join() === 'radar,nvd,kev' && r.data.cve.push.length === 6, r.data?.cve);
+    let cves;
+    for (let i = 0; i < 40; i++) {
+      cves = (await api('GET', '/api/cves')).data;
+      if (cvesIn(cves).length >= 3 && Object.values(cves.standing).every((s) => s.ok > 0)) break;
+      await sleep(250);
+    }
+    const byId = Object.fromEntries(cvesIn(cves).map((c) => [c.id, c]));
+    check('the sources are read at once, without being asked', cvesIn(cves).length === 3 && Object.values(cves.standing).every((s) => s.ok > 0 && s.error === ''), [cvesIn(cves).map((c) => c.id), cves?.standing]);
+    check('CVEs that have nothing in common are a row each', cves?.rows.length === 3 && cves.rows.every((row) => row.name === '' && row.items.length === 1) && cves.first === 1, cves?.rows.map((row) => row.name));
+    const one = byId['CVE-2026-900001'];
+    check(
+      'a CVE two sources name is one entry, with both as its sources',
+      one?.sources.join() === 'radar,nvd' && one.title === 'Router heap overflow' && one.severity === 'critical' && one.score === 9.8 && one.cvss === '3.1' && one.summary.length > 10,
+      one,
+    );
+    check('one nobody has scored is listed without a score', byId['CVE-2026-900002']?.severity === '' && byId['CVE-2026-900002'].score === null && byId['CVE-2026-900002'].sources.join() === 'radar', byId['CVE-2026-900002']);
+    const three = byId['CVE-2026-900003'];
+    check(
+      "one in CISA's catalogue is marked as exploited, with what CISA asks",
+      three?.exploited > 0 && three.sources.join() === 'nvd,kev' && three.kev?.action === 'Apply the update.' && three.title === 'OSGeo GeoServer Eval Injection Vulnerability' && three.summary.startsWith('GeoServer evaluates'),
+      three,
+    );
+    check('an entry of the catalogue from years ago is left out', !byId['CVE-2021-900009'], Object.keys(byId));
+    check('the page gets the counts for its filters', cves?.counts.all === 3 && cves.counts.critical === 1 && cves.counts.high === 1 && cves.counts.unscored === 1 && cves.counts.exploited === 1, cves?.counts);
+    check('what was there when it was turned on is not announced', hooked.slice(hooksBefore).every((h) => !String(h.kind).startsWith('cve')), hooked.slice(hooksBefore).map((h) => h.kind));
+    check(
+      "the NVD is first asked for the last day's CVEs, and for the ones CISA listed lately",
+      cveSources.nvdQueries.length === 2 && cveSources.nvdQueries[0].includes('pubStartDate=') && cveSources.nvdQueries[1].includes('kevStartDate='),
+      cveSources.nvdQueries,
+    );
+
+    const ids = async (query) => cvesIn((await api('GET', '/api/cves' + query)).data).map((c) => c.id).join();
+    check('the list filters by severity', (await ids('?kind=critical')) === 'CVE-2026-900001' && (await ids('?kind=unscored')) === 'CVE-2026-900002', await ids('?kind=critical'));
+    check('by being exploited, and by source', (await ids('?kind=exploited')) === 'CVE-2026-900003' && (await ids('?source=kev')) === 'CVE-2026-900003' && (await ids('?source=radar'))?.split(',').length === 2, await ids('?source=radar'));
+    check('and by words in the id, the title or the description', (await ids('?q=geoserver')) === 'CVE-2026-900003' && (await ids('?q=900002')) === 'CVE-2026-900002' && (await ids('?q=%25')) === '', await ids('?q=geoserver'));
+    r = await api('GET', '/api/cves?kind=everything');
+    check('an unknown filter is refused', r.status === 400, r.status);
+    r = await api('GET', '/api/cves?size=2&page=2');
+    check('the list comes in pages', cvesIn(r.data).length === 1 && r.data.total === 3 && r.data.first === 3 && r.data.page === 2 && r.data.pages === 2, [r.data?.total, r.data?.first, r.data?.page, r.data?.pages]);
+    r = await api('GET', '/api/cves?size=2&page=9');
+    check('a page past the end is the last one', r.data?.page === 2 && cvesIn(r.data).length === 1, r.data?.page);
+
+    cveSources.nvdById = [
+      {
+        ...nvdCve('CVE-2026-900001', 'A heap overflow in a router. More words.', {
+          cvssMetricV31: [{ source: 'nvd@nist.gov', type: 'Primary', cvssData: { version: '3.1', baseScore: 9.8, baseSeverity: 'CRITICAL', vectorString: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H' } }],
+        }),
+        sourceIdentifier: 'cna@example.com',
+        lastModified: today.slice(0, 23),
+        affected: [{ source: 'cna@example.com', affectedData: [{ vendor: 'Acme', product: 'Router', versions: [{ version: '1.0', status: 'affected' }, { version: '2.0', lessThan: '2.4', status: 'affected' }, { version: '3.0', status: 'unaffected' }] }] }],
+        weaknesses: [{ source: 'cna@example.com', type: 'Primary', description: [{ lang: 'en', value: 'CWE-122' }, { lang: 'en', value: 'NVD-CWE-noinfo' }] }],
+        references: [{ url: 'https://example.com/advisory/1', source: 'cna@example.com', tags: ['Vendor Advisory'] }, { url: 'javascript:alert(1)' }],
+      },
+    ];
+    r = await api('GET', '/api/cves/CVE-2026-900001');
+    const full = r.data?.detail;
+    check(
+      'a CVE opens onto everything the NVD has on it: who is affected, each score, its weaknesses and references',
+      r.status === 200 && r.data.cve.id === 'CVE-2026-900001' && full?.assigner === 'cna@example.com' && full.status === 'Received' && full.affected[0].vendor === 'Acme' && full.affected[0].versions.join() === '1.0,2.0 – < 2.4' && full.scores[0].vector.startsWith('CVSS:3.1/AV:N') && full.scores[0].primary === true && full.weaknesses.join() === 'CWE-122',
+      full,
+    );
+    check('only web addresses are kept among its references', full?.references.length === 1 && full.references[0].url === 'https://example.com/advisory/1' && full.references[0].tags[0] === 'Vendor Advisory', full?.references);
+    r = await api('GET', '/api/cves/CVE-2026-900002');
+    check('one the NVD does not know yet shows what the list has, and says so', r.status === 200 && r.data.cve.id === 'CVE-2026-900002' && r.data.detail === null && r.data.missing === 'unknown', r.data);
+    r = await api('GET', '/api/cves/CVE-1999-0001');
+    check('a CVE nobody knows is not found', r.status === 404, r.status);
+    cveSources.nvdById = [];
+
+    // Three more appear: one scored, one not, and one that CISA has just listed as exploited.
+    cveSources.version++;
+    cveSources.radar.items.unshift(radarItem('CVE-2026-900004', 'Template injection in a mail server', { severity: 'HIGH', score: 8.1, cvss_version: '3.1' }), radarItem('CVE-2026-900005', 'Too new to have a score'));
+    cveSources.nvd = [nvdCve('CVE-2026-900004', 'Template injection in a mail server.', v31(8.1, 'HIGH')), nvdCve('CVE-2026-900006', 'A VPN gateway runs commands sent to it.', v31(10, 'CRITICAL'), { cisaExploitAdd: ymd, cisaVulnerabilityName: 'Acme VPN Gateway Command Injection Vulnerability' })];
+    cveSources.kev.unshift(kevEntry('CVE-2026-900006', 'Acme VPN Gateway Command Injection Vulnerability'), kevEntry('CVE-2026-900007', 'Acme Camera Authentication Bypass Vulnerability'));
+    // The last one was published before the period the NVD is asked about, so only the catalogue brings it.
+    cveSources.nvdById = [nvdCve('CVE-2026-900007', 'A camera lets anyone in who asks twice.', v31(9.1, 'CRITICAL'))];
+    const before = hooked.length;
+    r = await api('POST', '/api/cves/refresh');
+    check('the sources can be read again on request', r.status === 200 && r.data.ok === true, r.data);
+    const told = hooked.slice(before);
+    const alarm = told.find((h) => h.kind === 'cve_exploited' && h.cves?.[0]?.id === 'CVE-2026-900006');
+    check(
+      'a CVE that has just been listed as exploited is announced at once, on its own, with its sources',
+      alarm?.cves?.[0].id === 'CVE-2026-900006' && alarm.cves[0].sources.join() === 'nvd,kev' && alarm.text.startsWith('Now known to be exploited') && alarm.text.includes('Source: NVD, CISA KEV') && alarm.text.includes('Required action: Apply the update.'),
+      alarm,
+    );
+    const digest = told.find((h) => h.kind === 'cve');
+    check(
+      'the other new ones come in one message, under their severity, each with its sources and a link',
+      digest?.text.startsWith('1 new CVE\n\nHigh · 1\nCVE-2026-900004  8.1 (CVSS 3.1)  Template injection in a mail server\nSource: Cloudflare Radar, NVD  https://radar.cloudflare.com/zero-wire/cves/CVE-2026-900004'),
+      digest?.text,
+    );
+    check('a webhook gets them as data too', digest?.cves?.length === 1 && digest.cves[0].id === 'CVE-2026-900004' && digest.cves[0].severity === 'high' && digest.cves[0].sources.join() === 'radar,nvd', digest?.cves);
+    check('one with no score yet is held back for one, and the exploited ones are not said twice', told.filter((h) => String(h.kind).startsWith('cve')).length === 3 && !digest?.text.includes('900005') && !digest?.text.includes('900006') && !digest?.text.includes('900007'), told.map((h) => h.kind));
+    check('after the first time the NVD is asked what changed since', cveSources.nvdQueries.at(-1)?.includes('lastModStartDate='), cveSources.nvdQueries.at(-1));
+    r = await api('GET', '/api/cves');
+    check('the page now lists all seven', cvesIn(r.data).length === 7 && r.data.counts.exploited === 3, r.data?.counts);
+    const seven = cvesIn(r.data).find((c) => c.id === 'CVE-2026-900007');
+    check('a CVE only the catalogue brought is known by name alone at first', seven?.sources.join() === 'kev' && seven.score === null, seven);
+    // Three come out together for one device. Two say so at the end of the title, one in the middle of it.
+    cveSources.version++;
+    cveSources.radar.items.unshift(
+      radarItem('CVE-2026-900010', 'Hard-coded key in ACME-R200 web interface', { severity: 'MEDIUM', score: 6.5, cvss_version: '3.1' }),
+      radarItem('CVE-2026-900009', 'Buffer overflow in the update handler in ACME-R200', { severity: 'CRITICAL', score: 9.8, cvss_version: '3.1' }),
+      radarItem('CVE-2026-900008', 'Command injection in the diagnostics page in ACME-R200', { severity: 'HIGH', score: 8.8, cvss_version: '3.1' }),
+    );
+    // The NVD is asked about it by name the next time it is read, which here is the next refresh.
+    await sleep(31_000);
+    r = await api('POST', '/api/cves/refresh');
+    r = await api('GET', '/api/cves?q=900007');
+    check('and the NVD is then asked about it by name, for its score', cvesIn(r.data)[0]?.sources.join() === 'nvd,kev' && cvesIn(r.data)[0].score === 9.1 && cvesIn(r.data)[0].summary.startsWith('A camera'), cvesIn(r.data)[0]);
+
+    r = await api('GET', '/api/cves');
+    const batch = r.data?.rows.find((row) => row.name);
+    check(
+      'CVEs that came out together for one product are one row, under the name they share',
+      r.data?.total === 10 && r.data.rows.length === 8 && batch?.name === 'ACME-R200' && batch.items.map((c) => c.id).join() === 'CVE-2026-900010,CVE-2026-900009,CVE-2026-900008',
+      r.data?.rows.map((row) => [row.name, row.items.map((c) => c.id).join()]),
+    );
+    r = await api('GET', '/api/cves?size=1&page=2');
+    check('a page holds rows, and a batch is whole on its page', r.data?.pages === 8 && r.data.first === 4 && r.data.rows.length === 1 && r.data.rows[0].name === '' && r.data.total === 10, [r.data?.pages, r.data?.first, r.data?.rows.map((row) => row.items.length)]);
+    r = await api('GET', '/api/cves?source=radar&q=ACME-R200');
+    check('a search finds the batch as a batch', r.data?.rows.length === 1 && r.data.rows[0].name === 'ACME-R200' && r.data.rows[0].items.length === 3 && r.data.total === 3, r.data?.rows);
+    r = await api('GET', '/api/cves?kind=medium');
+    check('a filter that leaves one CVE of a batch shows it as a CVE', cvesIn(r.data).some((c) => c.id === 'CVE-2026-900010') && r.data.rows.every((row) => row.name === ''), r.data?.rows.map((row) => [row.name, row.items.length]));
+    r = await api('POST', '/api/cves/refresh');
+    check('asking again right away is refused', r.status === 429, r.status);
+
+    r = await api('PUT', '/api/settings', { cve: { on: false } });
+    const asked = JSON.stringify(cveSources.asked);
+    await sleep(2500);
+    r = await api('GET', '/api/cves');
+    check('turned off, the sources are left alone and the list stays', r.data?.settings.on === false && cvesIn(r.data).length === 10 && JSON.stringify(cveSources.asked) === asked, cveSources.asked);
+
     console.log('sign-out and sign-in');
     r = await api('POST', '/api/logout');
     const bye = await dash.waitFor((m) => m.type === 'bye', 2000);
@@ -573,6 +751,10 @@ async function main() {
     check('the old session is dead', r.status === 401, r.status);
     r = await api('GET', '/api/quota');
     check('and cannot read what the panel costs', r.status === 401, r.status);
+    r = await api('GET', '/api/cves');
+    check('nor the CVE page', r.status === 401, r.status);
+    r = await api('GET', '/api/cves/CVE-2026-900001');
+    check('nor a single CVE', r.status === 401, r.status);
     cookie = '';
     r = await api('POST', '/api/login', { password: 'wrong password!', code: totp(secret, 30_000) });
     check('wrong password is refused', r.status === 401, r.status);

@@ -26,6 +26,8 @@
   // Optional. The panel warns when it nears the free plan's 100000 Durable Object requests a day.
   // On another allowance, give its number here:
   // ,"vars": { "QUOTA_REQUESTS": "250000" }
+  // Optional as well, in the same "vars": other addresses to read the CVE sources from, such as a mirror.
+  //   "CVE_FEEDS": "{\"nvd\": \"https://nvd-mirror.example.com/rest/json/cves/2.0\"}"
   // Secrets. "pnpm cf:deploy" makes them on the first deploy and prints the setup key once
   // (local values live in .dev.vars):
   //   SETUP_TOKEN  one-time key that opens first-run setup
