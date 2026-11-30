@@ -1,0 +1,34 @@
+# Radar Prism on a server of your own, reached through a Cloudflare Tunnel.
+# The server opens no port and holds no certificate: cloudflared connects out
+# to Cloudflare, which serves the panel on your domain over HTTPS.
+#
+# Create a tunnel in the Cloudflare dashboard, save this file as compose.yaml, then:
+#
+#   echo "TUNNEL_TOKEN=<the token the dashboard shows>" > .env
+#   docker compose up -d
+#   docker compose exec panel setup-key
+#
+# In the tunnel's routes, publish your hostname to the service http://panel:8787.
+
+services:
+  panel:
+    image: ${PRISM_IMAGE:-ghcr.io/mkdms/radar-prism:latest}
+    restart: unless-stopped
+    init: true
+    volumes:
+      - data:/data
+    # No published port. The tunnel is the only way in, so the address
+    # Cloudflare reports for each visitor is one the visitor cannot forge.
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    depends_on:
+      - panel
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?put TUNNEL_TOKEN=... in the .env file next to this one}
+
+volumes:
+  # The panel's database and its two secrets. This is what to back up.
+  data:

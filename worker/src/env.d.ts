@@ -14,4 +14,6 @@ interface Env {
   QUOTA_REQUESTS?: string;
   /** "true" when the panel runs on a server of one's own instead of Cloudflare. Set by selfhost/config.capnp. */
   SELF_HOSTED?: string;
+  /** The table of address ranges and their countries, on a server of one's own. See geoip.ts. */
+  GEO_DB?: ArrayBuffer;
 }

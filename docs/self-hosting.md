@@ -4,19 +4,23 @@
 
 - [需要什么](#需要什么)
 - [步骤](#步骤)
+- [域名在 Cloudflare 上](#域名在-cloudflare-上)
+- [用 Cloudflare Tunnel](#用-cloudflare-tunnel)
 - [两个容器各做什么](#两个容器各做什么)
 - [更新](#更新)
 - [备份和搬家](#备份和搬家)
 - [卸载](#卸载)
 - [和 Cloudflare 版的区别](#和-cloudflare-版的区别)
+- [服务器的地区](#服务器的地区)
 - [用自己的反向代理](#用自己的反向代理)
 - [从源码构建镜像](#从源码构建镜像)
 - [测过什么，没测过什么](#测过什么没测过什么)
 
 ## 需要什么
 
-- 一台 Linux 服务器，amd64 或 arm64。最低配置的 VPS 就够：面板容器空载时实测占用 18 MB 内存（没有测过接入很多台服务器时的占用）。
+- 一台 Linux 服务器，amd64 或 arm64。最低配置的 VPS 就够（1 核、512 MB 内存、5 GB 硬盘）：面板容器空载时实测占用 17 MB 内存，接入 30 台服务器时约 68 MB，Caddy 另占约 14 MB。
 - 一个域名，A 记录（有 IPv6 的话加 AAAA）指向这台服务器。**必须有域名**：Agent 拒绝通过未加密的连接发送 Token，而证书要靠域名签发。
+- 域名的 DNS 托管在 Cloudflare 的话，有三种接法，见[域名在 Cloudflare 上](#域名在-cloudflare-上)。下面的步骤对应其中的"仅 DNS"（灰色云朵）。
 - 防火墙和云厂商的安全组放行 80 和 443 端口。
 - Docker 和 Compose 插件。没装的话：
 
@@ -62,6 +66,62 @@
 
 打不开时先看日志：`docker compose logs caddy`（证书申请失败多半是域名没解析到这台机器，或者 80 端口没放行）和 `docker compose logs panel`。
 
+## 域名在 Cloudflare 上
+
+DNS 托管在 Cloudflare 时有三种接法，都能用，自己选：
+
+| | 仅 DNS（灰色云朵） | 已代理（橙色云朵） | Cloudflare Tunnel |
+|---|---|---|---|
+| 用哪些文件 | `compose.yaml`、`Caddyfile` | 同左 | `compose.tunnel.yaml` |
+| 服务器要开的端口 | 80、443 | 80、443 | 不用开 |
+| 证书 | Caddy 自动申请和续期 | 访问者看到 Cloudflare 的证书；Cloudflare 到服务器这一段用 Caddy 申请的那张 | 只有 Cloudflare 的，服务器上没有证书 |
+| 服务器的 IP | 公开 | 隐藏 | 隐藏 |
+| 登录限速按什么地址算 | 访问者的地址 | Cloudflare 节点的地址 | 访问者的地址 |
+| 测试情况 | 测过，除了向 Let's Encrypt 申请真实证书那一步 | **没有测过** | 测过，用的是 Cloudflare 不需要账号的临时隧道 |
+
+**仅 DNS**：按上面的[步骤](#步骤)做，在 Cloudflare 里把这条 A 记录的代理状态点成灰色云朵。Cloudflare 新建记录时默认是橙色的。
+
+**已代理**：同样按上面的步骤做，另外注意三点。
+
+- Cloudflare 后台 SSL/TLS 的加密模式选"完全（严格）"。不能选"灵活"：Caddy 会把 HTTP 请求转到 HTTPS，Cloudflare 再用 HTTP 回源，结果是无限跳转。
+- Caddy 的证书要靠 Let's Encrypt 经过 Cloudflare 访问服务器的 80 端口来验证。这条路能不能稳定走通没有测过。稳妥的做法是先用灰色云朵启动，确认面板能打开（证书已签下来）再切成橙色，并留意两个月后的续期。
+- 登录限速按 Cloudflare 节点的地址算，从同一个节点进来的人共用一个计数：别人连续输错几次密码，你也可能被暂时挡在登录页外。
+
+**Cloudflare Tunnel**：见下一节。没有上面两点顾虑，因为隧道是进入面板的唯一通道，Cloudflare 报告的访问者地址无法伪造。
+
+三种接法都要注意：**不要让 Cloudflare 的验证页挡住 Agent**。Agent 和安装命令不是浏览器，过不了验证。对面板域名开"Under Attack 模式"，或者有质询规则、机器人防护拦到 `/agent/ws`、`/agent/*`、`/install.sh`，表现是服务器全部显示离线、安装命令下载到的是一个网页。普通的代理和 DDoS 防护不影响。Bot Fight Mode 会不会拦 Agent 没有测过。
+
+## 用 Cloudflare Tunnel
+
+服务器不开任何端口，也不用证书：`cloudflared` 从服务器主动连到 Cloudflare，由 Cloudflare 在你的域名上提供 HTTPS。需要域名的 DNS 在 Cloudflare 上。
+
+下面后台里的菜单名称来自 Cloudflare 2026 年 11 月的文档，以后可能变。
+
+1. 打开 Cloudflare 后台，进入 **Networking → Tunnels**，点 **Create a tunnel**，起个名字，点 **Create Tunnel**。
+
+2. 页面让你选系统并给出一条安装命令。选 Docker，命令里 `--token` 后面那一长串就是隧道令牌，复制下来。这条命令本身不用运行。
+
+3. 在服务器上（把 `eyJ...` 换成刚才的令牌）：
+
+   ```sh
+   mkdir -p /opt/radar-prism && cd /opt/radar-prism
+   curl -fsSL -o compose.yaml https://raw.githubusercontent.com/Mkdms/radar-prism/main/selfhost/compose.tunnel.yaml
+   echo "TUNNEL_TOKEN=eyJ..." > .env
+   docker compose up -d
+   ```
+
+4. 回到后台，等页面显示隧道已连接，点 **Continue**。然后在这条隧道的 **Routes** 页点 **Add route → Published application**：填子域名、选域名，**Service URL** 填 `http://panel:8787`，点 **Add route**。Cloudflare 会自己建好 DNS 记录。
+
+5. 取初始化口令，打开 `https://你的域名` 完成初始化：
+
+   ```sh
+   docker compose exec panel setup-key
+   ```
+
+更新、备份、卸载和用 Caddy 时一样，见下面各节。隧道令牌等于这条隧道的钥匙，`.env` 不要外传；泄露了就在后台删掉这条隧道重建。
+
+这套配置实测过的是：面板经 Cloudflare 的 HTTPS 完成初始化和登录，真实的 Agent 经隧道接入并实时上报，面板记录到的是访问者的真实地址（伪造的请求头不起作用），重启后数据还在。测试用的是 Cloudflare 的临时隧道（不需要账号，地址是随机的 `trycloudflare.com` 子域名）。在后台建隧道、绑定自己域名这几步是照 Cloudflare 的文档写的，没有实际点过。
+
 ## 两个容器各做什么
 
 | 容器 | 镜像 | 做什么 |
@@ -88,7 +148,7 @@ docker compose up -d
 
 数据和密钥都在卷里，不受影响。Agent 有新版本时，面板会在服务器页面提示，到那台服务器上再运行一次安装命令即可。
 
-想固定在某个版本，在 `.env` 里加一行，例如 `PRISM_IMAGE=ghcr.io/mkdms/radar-prism:0.2.3`。
+想固定在某个版本，在 `.env` 里加一行，例如 `PRISM_IMAGE=ghcr.io/mkdms/radar-prism:0.2.4`。
 
 ## 备份和搬家
 
@@ -132,11 +192,29 @@ cd / && rm -r /opt/radar-prism
 
 | | Cloudflare | 自己的 VPS |
 |---|---|---|
-| 服务器的地区 | 不选的话按 IP 自动识别 | 不识别，添加服务器时自己选国家 |
+| 服务器的地区 | 不选的话自动识别，到城市 | 不选的话自动识别，只到国家，见[下一节](#服务器的地区) |
 | 额度 | 受 Cloudflare 每日额度限制，面板里有读数和预警 | 没有这项限制，面板里不显示 |
 | 登录限速按什么地址算 | Cloudflare 报告的访问者地址 | Caddy 报告的访问者地址 |
 
-地区的自动识别靠的是 Cloudflare 网络对来源地址的了解，自己的服务器上没有对应的东西，面板也不会把你服务器的 IP 发给第三方去查。
+## 服务器的地区
+
+添加服务器时不选地区，面板会在 Agent 连上来的那一刻自己判断它在哪个国家。来源有两个，按顺序用：
+
+1. **Cloudflare 报告的国家**。面板经 Cloudflare Tunnel 或开着 Cloudflare 代理（橙色云朵）时，Cloudflare 在每个请求里带一个 `CF-IPCountry` 请求头，写着来源国家。有它就用它。
+2. **镜像里内置的地址库**。没有那个请求头时，按 Agent 的来源地址在库里查。库是打包进镜像的一个约 4 MB 的文件，查询在面板内部完成，**不会把任何地址发给第三方**。
+
+查到国家后，地图上的点画在那个国家的代表位置（和手选时一样）。手选过地区的服务器不会被自动识别覆盖。内网地址、本机地址不查，这样的服务器地区留空，需要的话手选。
+
+关于内置的地址库：
+
+- 数据是 [ip-location-db](https://github.com/sapics/ip-location-db) 的 `geo-whois-asn-country`，由各地区互联网注册机构（RIR）的公开记录汇编而成，以 CC0 发布，没有署名要求。
+- 版本随镜像固定（当前是 2026 年 6 月的那一版），面板不会自己联网更新它。更新面板镜像时，库跟着镜像里的版本走。
+- 这类数据登记的是地址段归谁、登记在哪，对把地址段拿到别国使用的机房会判断错。抽查 17 个机房地址（Vultr、Linode、AWS、Hetzner、DigitalOcean、阿里云等），对了 15 个；错的两个是阿里云东京（判成美国）和日本 WIDE 的一段 IPv6（判成澳大利亚）。
+- 想要更准，可以换成同一个项目里的 `dbip-country`（DB-IP 的数据，同一批抽查只错 1 个）自己构建镜像：安装 `@ip-location-db/dbip-country` 后用 `GEO_SOURCE=@ip-location-db/dbip-country pnpm build:selfhost`。但它的许可（CC BY 4.0）要求在显示结果的页面上放一个指向 DB-IP 的链接，这一点要你自己负责，所以没有作为默认。
+
+开着橙色云朵而又关掉了 Cloudflare 的"IP 地理位置"功能时，没有那个请求头，面板查到的会是 Cloudflare 节点的国家而不是服务器的。这种情况手选地区。
+
+如果面板前面没有 Cloudflare，Agent 可以自己在请求里写一个 `CF-IPCountry` 来指定国家。它能改变的只是自己那台服务器在地图上画在哪。
 
 ## 用自己的反向代理
 
@@ -182,7 +260,7 @@ location / {
 
 不要把 8787 端口直接对公网开放：它是明文 HTTP，而且面板会相信连接方自报的访问者地址。
 
-面板前面再套一层 CDN（包括 Cloudflare 的代理）也能用，但登录限速会按 CDN 节点的地址算，而不是访问者的真实地址。
+面板前面再套一层 CDN 也能用，但登录限速会按 CDN 节点的地址算，而不是访问者的真实地址。用 Cloudflare 的话见[域名在 Cloudflare 上](#域名在-cloudflare-上)。
 
 ## 从源码构建镜像
 
@@ -200,16 +278,20 @@ docker build -t radar-prism .
 
 ## 测过什么，没测过什么
 
-测过（`pnpm test:selfhost` 和 `pnpm test:compose`，后者就是按本页的步骤起一套）：
+测过（`pnpm test:selfhost`、`pnpm test:compose` 和 `pnpm test:tunnel`，后两个就是按本页的步骤各起一套）：
 
 - 面板的全部端到端检查在 workerd 上跑通，和 Cloudflare 版用的是同一套检查。
 - 用本页的 `compose.yaml` 和 `Caddyfile` 启动，经 Caddy 的 HTTPS 完成初始化、登录、添加服务器；真实的 Agent 经 HTTPS 接入并实时上报。
 - 重启后数据和密钥都在；按上面的命令备份、删卷、恢复后账号和服务器都在。
+- 用 `compose.tunnel.yaml` 启动，经 Cloudflare 的临时隧道完成初始化、登录、Agent 接入和重启；Agent 的国家在没有手选的情况下被识别出来。
+- 按来源地址识别国家（IPv4 和 IPv6）、Cloudflare 报告的国家优先、内网地址不查、伪造在前面的地址不起作用。
 - amd64 镜像的完整流程；arm64 镜像在模拟器里能启动并应答。
 
 没测过：
 
 - 向 Let's Encrypt 申请真实证书。测试里 Caddy 用的是它给 `localhost` 自签的证书，其余和真实部署一样。
+- 开着 Cloudflare 代理（橙色云朵）时配合自带的 Caddy。
+- 用自己的 Cloudflare 账号和域名建隧道（测的是不需要账号的临时隧道）。
 - 真实的 arm64 服务器。
-- 长时间运行（几周以上）的内存和硬盘增长。
+- 长时间运行（几周以上）的内存和硬盘增长。测过的最长一次是 40 分钟：30 台服务器每 2 秒上报，面板容器的内存在前 10 分钟升到约 68 MB，之后持平。
 - 上面的 Nginx 配置，以及 Caddy 以外的任何反向代理。

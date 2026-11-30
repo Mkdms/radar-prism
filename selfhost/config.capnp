@@ -36,6 +36,8 @@ const panel :Workerd.Worker = (
     (name = "SETUP_TOKEN", fromEnvironment = "SETUP_TOKEN"),
     (name = "APP_SECRET", fromEnvironment = "APP_SECRET"),
     (name = "SELF_HOSTED", text = "true"),
+    # Which country an address is in. Read by worker/src/geoip.ts.
+    (name = "GEO_DB", data = embed "geo.bin"),
   ],
   # The key names the database's directory under data/. Changing it starts an empty panel.
   durableObjectNamespaces = [(className = "Hub", uniqueKey = "hub", enableSql = true)],

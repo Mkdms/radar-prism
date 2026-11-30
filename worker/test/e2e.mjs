@@ -270,6 +270,32 @@ async function main() {
     const spoofed = await handshake('/agent/ws', { Authorization: `Bearer ${token}`, 'X-Prism-Geo': JSON.stringify({ lat: 12.34, lon: 56.78, country: 'ZZ', city: 'Nowhere' }) });
     r = await api('GET', '/api/servers');
     check('a location sent by the client itself is ignored', spoofed === 101 && r.data.servers[0].geo?.city !== 'Nowhere', r.data.servers[0].geo);
+    if (SELFHOST) {
+      // On a server of its own the panel finds an agent's country itself: from the table of addresses in its image,
+      // or from Cloudflare's word when the panel sits behind Cloudflare's proxy or a tunnel.
+      const placedFrom = async (headers) => {
+        const status = await handshake('/agent/ws', { Authorization: `Bearer ${token}`, ...headers });
+        return { status, geo: (await api('GET', '/api/servers')).data.servers[0].geo };
+      };
+      let at = await placedFrom({});
+      check('an agent whose address is not known is given no country', at.status === 101 && at.geo === null, at.geo);
+      at = await placedFrom({ 'X-Forwarded-For': '8.8.8.8' });
+      check(
+        'an agent is placed in the country its address is in, at the point that stands for that country',
+        at.status === 101 && at.geo?.country === 'US' && at.geo.manual === false && at.geo.city === '' && at.geo.lat === 32.78 && at.geo.lon === -96.8,
+        at.geo,
+      );
+      at = await placedFrom({ 'X-Forwarded-For': '2a01:4f8::1' });
+      check('an IPv6 address is looked up too', at.geo?.country === 'DE', at.geo);
+      at = await placedFrom({ 'X-Forwarded-For': '203.0.113.9, 8.8.8.8' });
+      check('the address looked up is the one the proxy saw, not one written ahead of it', at.geo?.country === 'US', at.geo);
+      at = await placedFrom({ 'X-Forwarded-For': '8.8.8.8', 'CF-IPCountry': 'JP' });
+      check('the country Cloudflare names comes before the table', at.geo?.country === 'JP' && at.geo.lat === 35.68, at.geo);
+      at = await placedFrom({ 'X-Forwarded-For': '8.8.8.8', 'CF-IPCountry': 'XX' });
+      check('unless Cloudflare does not know it', at.geo?.country === 'US', at.geo);
+      at = await placedFrom({ 'X-Forwarded-For': '192.168.1.20' });
+      check('an address on a private network is not looked up, and the server keeps the place it had', at.status === 101 && at.geo?.country === 'US', at.geo);
+    }
     check('dashboard socket needs a session', (await handshake('/ws', { Origin: ORIGIN })) === 401);
     check('dashboard socket refuses another origin', (await handshake('/ws', { Origin: 'https://evil.example', Cookie: cookie })) === 403);
 

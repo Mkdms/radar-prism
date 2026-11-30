@@ -1,7 +1,6 @@
 import { type FormEvent, useMemo, useState } from 'react';
 import { ApiError, type Geo, api } from '../lib/api.ts';
 import { groupChoices } from '../lib/groups.ts';
-import { selfHosted } from '../lib/host.ts';
 import { regionName, useLocale, useT } from '../lib/i18n.ts';
 import { getServers, useLive } from '../lib/live.ts';
 import { REGIONS, findRegion, regionLead } from '../lib/places.ts';
@@ -59,8 +58,8 @@ export function TokenReveal({ token, onDone }: { token: string; onDone: () => vo
  * What a server is called and where it is filed: its region, its name and its
  * category. The same three fields add a server and edit one.
  *
- * The region is a country from the list. Left empty, Cloudflare looks it up
- * from the server's connection; a panel on its own server leaves it unset. It is written in front of the name everywhere the
+ * The region is a country from the list, or empty to have it looked up from
+ * the server's connection. It is written in front of the name everywhere the
  * server is shown, so the name field shows it there too, as it will read.
  */
 export function ServerFields({
@@ -109,7 +108,7 @@ export function ServerFields({
         value={place}
         onChange={onPlace}
         choices={places}
-        placeholder={looked ? t.placeAutoIs(looked) : selfHosted() ? t.placeNone : t.placeAuto}
+        placeholder={looked ? t.placeAutoIs(looked) : t.placeAuto}
       />
       <Combo label={t.group} maxLength={32} value={group} onChange={onGroup} choices={groups} placeholder={t.groupNone} />
       <div className="sm:col-span-2">

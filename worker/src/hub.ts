@@ -1033,8 +1033,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /**
-   * True on a server of one's own (see selfhost.ts). Cloudflare's daily allowance does not apply there,
-   * and nothing looks up where an agent connects from.
+   * True on a server of one's own (see selfhost.ts), where Cloudflare's daily allowance does not apply.
    */
   private get selfHosted(): boolean {
     return this.env.SELF_HOSTED === 'true';

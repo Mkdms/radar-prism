@@ -195,7 +195,6 @@ const zh = {
   locationManual: '手动指定',
   placeAuto: '按服务器的 IP 自动识别',
   placeAutoIs: (place: string) => `自动识别：${place}`,
-  placeNone: '不指定',
   placeUnknown: '请从列表里选择一个地区',
   // admin area
   navSettings: '设置',
@@ -564,7 +563,6 @@ const en: Dict = {
   locationManual: 'Set by hand',
   placeAuto: "Detected from the server's IP",
   placeAutoIs: (place) => `Detected: ${place}`,
-  placeNone: 'Not set',
   placeUnknown: 'Pick a country or region from the list',
 
   navSettings: 'Settings',
@@ -914,7 +912,6 @@ const ko: Dict = {
   locationManual: '직접 지정함',
   placeAuto: '서버 IP로 자동 확인',
   placeAutoIs: (place) => `자동 확인: ${place}`,
-  placeNone: '지정 안 함',
   placeUnknown: '목록에서 국가 또는 지역을 선택하세요',
 
   navSettings: '설정',
@@ -1264,7 +1261,6 @@ const ja: Dict = {
   locationManual: '手動で指定',
   placeAuto: 'サーバーの IP から自動判定',
   placeAutoIs: (place) => `自動判定: ${place}`,
-  placeNone: '指定なし',
   placeUnknown: 'リストから国または地域を選択してください',
 
   navSettings: '設定',
