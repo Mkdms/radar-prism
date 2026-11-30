@@ -5,6 +5,7 @@ import { ago, cx } from '../lib/format.ts';
 import { selfHosted } from '../lib/host.ts';
 import { useLocale, useT } from '../lib/i18n.ts';
 import { hubNow } from '../lib/live.ts';
+import type { Part, Shown } from '../lib/viewer.ts';
 import { CopyButton } from '../ui/CopyButton.tsx';
 import { Combo } from '../ui/Combo.tsx';
 import { Button, Field, Tab } from '../ui/controls.tsx';
@@ -35,7 +36,7 @@ interface Quota {
 }
 
 interface SettingsData {
-  publicPage: boolean;
+  publicPage: Shown;
   tz: string;
   lang: string;
   telegram: { chat: string; hasToken: boolean } | null;
@@ -48,7 +49,7 @@ type TabKey = 'account' | 'alerts' | 'site' | 'log' | 'backup';
 
 const message = (e: unknown, fallback: string): string => (e instanceof ApiError ? e.message : fallback);
 
-/** The admin area: the account, where alerts go, the status page, what has been done, and backups. */
+/** The admin area: the account, where alerts go, the public page, what has been done, and backups. */
 export function Settings() {
   const t = useT();
   const [tab, setTab] = useState<TabKey>('account');
@@ -568,33 +569,98 @@ function QuotaBlock({ level, interval, save }: { level: number; interval: number
 // --------------------------------------------------------------------- site
 
 function Site() {
-  const t = useT();
   const [settings, save] = useSettings();
-  const page = useTask();
   if (!settings) return null;
   return (
     <>
-      <Block title={t.publicPage} lead={t.publicPageLead}>
-        <p className="mb-4 text-[15px] leading-5">{settings.publicPage ? t.isOn : t.isOff}</p>
-        <Actions task={{ error: page.error, done: '' }}>
-          <Button disabled={page.busy} onClick={() => page.run(() => save({ publicPage: !settings.publicPage }))}>
-            {settings.publicPage ? t.turnOff : t.turnOn}
-          </Button>
-          {settings.publicPage && (
-            <a
-              href="/status"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex h-11 items-center gap-2 px-1 text-[15px] font-medium text-mid transition-colors duration-150 ease-stack hover:text-hi"
-            >
-              {t.openStatus}
-              <ExternalLink {...ICON} />
-            </a>
-          )}
-        </Actions>
-      </Block>
+      <PublicPageForm key={JSON.stringify(settings.publicPage)} shown={settings.publicPage} save={(publicPage) => save({ publicPage })} />
       <Zone key={settings.tz} zone={settings.tz} save={(tz) => save({ tz })} />
     </>
+  );
+}
+
+const PUBLIC_AT = ['off', 'status', 'root'] as const;
+const PUBLIC_DATA: Part[] = ['sizes', 'system', 'traffic', 'plan'];
+const PUBLIC_PAGES: Part[] = ['server', 'nodes', 'wall'];
+
+/**
+ * The public page: where it is, and how much of each thing it carries. Each
+ * choice says what it gives away, because whoever ticks it is deciding what
+ * strangers learn about these machines. Nothing changes until it is saved.
+ */
+function PublicPageForm({ shown, save }: { shown: Shown; save: (next: Shown) => Promise<void> }) {
+  const t = useT();
+  const [draft, setDraft] = useState(shown);
+  const task = useTask();
+  const off = draft.at === 'off';
+  const changed = JSON.stringify(draft) !== JSON.stringify(shown);
+  const mark = 'mt-1 size-4 shrink-0 accent-[var(--color-accent)]';
+  const choice = (label: string | undefined, note: string | undefined): ReactNode => (
+    <span>
+      <span className="block text-[15px] leading-6">{label}</span>
+      <span className="block text-[13px] leading-5 text-low">{note}</span>
+    </span>
+  );
+  // What to show only matters once there is a page: with none, the choices are kept but set aside.
+  const group = (title: string, parts: Part[]): ReactNode => (
+    <fieldset className={cx('mt-8 transition-opacity duration-150 ease-stack', off && 'opacity-50')} disabled={off}>
+      <legend className="text-[13px] leading-5 text-mid">{title}</legend>
+      <div className="mt-3 space-y-4">
+        {parts.map((part) => (
+          <label key={part} className={cx('flex w-fit items-start gap-3', !off && 'cursor-pointer')}>
+            <input type="checkbox" className={mark} checked={draft[part]} onChange={(e) => setDraft({ ...draft, [part]: e.target.checked })} />
+            {choice(t.publicPartLabel[part], t.publicPartNote[part])}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+  return (
+    <Block title={t.publicPage} lead={t.publicPageLead}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void task.run(() => save(draft));
+        }}
+      >
+        <fieldset>
+          <legend className="text-[13px] leading-5 text-mid">{t.publicAt}</legend>
+          <div className="mt-3 space-y-4">
+            {PUBLIC_AT.map((at) => (
+              <label key={at} className="flex w-fit cursor-pointer items-start gap-3">
+                <input type="radio" name="public-at" className={mark} checked={draft.at === at} onChange={() => setDraft({ ...draft, at })} />
+                {choice(t.publicAtLabel[at], t.publicAtNote[at])}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <div className={cx('mt-8 transition-opacity duration-150 ease-stack', off && 'opacity-50')}>
+          <p className="text-[13px] leading-5 text-mid">{t.publicAlways}</p>
+          <p className="mt-2 text-[15px] leading-6">{t.publicAlwaysList}</p>
+        </div>
+        {group(t.publicData, PUBLIC_DATA)}
+        {group(t.publicPages, PUBLIC_PAGES)}
+        {!selfHosted() && <p className="mt-6 text-[13px] leading-5 text-low">{t.publicQuota}</p>}
+        <div className="mt-8">
+          <Actions task={task}>
+            <Button type="submit" disabled={task.busy || !changed}>
+              {t.save}
+            </Button>
+            {shown.at !== 'off' && (
+              <a
+                href="/status"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-11 items-center gap-2 px-1 text-[15px] font-medium text-mid transition-colors duration-150 ease-stack hover:text-hi"
+              >
+                {t.openStatus}
+                <ExternalLink {...ICON} />
+              </a>
+            )}
+          </Actions>
+        </div>
+      </form>
+    </Block>
   );
 }
 

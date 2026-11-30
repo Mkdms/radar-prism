@@ -5,6 +5,7 @@ import { cx } from '../lib/format.ts';
 import { type Traffic, useTraffic } from '../lib/history.ts';
 import { useT } from '../lib/i18n.ts';
 import { type View, setView, useView } from '../lib/view.ts';
+import { shows } from '../lib/viewer.ts';
 import { ServerCards } from './ServerCards.tsx';
 import { ServerTable } from './ServerTable.tsx';
 import { describeServer } from './shared.tsx';
@@ -22,8 +23,8 @@ const count = (sections: Section[]): number => sections.reduce((n, s) => n + s.s
 
 /**
  * The servers with their live figures, as cards or as a table, used on the
- * overview, the node map and the status page. The status page turns the links
- * off and writes its own second line, since visitors see less than the admin.
+ * overview and the node map. For a visitor a server opens onto its own page,
+ * and the list has a column for traffic, only where the admin shows those.
  * `total` is the number of servers the page has in all, so that picking one
  * group does not flip the view.
  */
@@ -32,7 +33,7 @@ export function ServerList({
   latest,
   now,
   total,
-  linked = true,
+  linked = shows('server'),
   describe = describeServer,
 }: {
   sections: Section[];
@@ -45,8 +46,8 @@ export function ServerList({
   const view = useView(total ?? count(sections));
   const Shown = view === 'cards' ? ServerCards : ServerTable;
   const list = (traffic?: Traffic | null) => <Shown sections={sections} latest={latest} now={now} linked={linked} describe={describe} traffic={traffic} />;
-  // Traffic totals are for whoever is signed in. The status page, which turns the links off, neither asks for them nor shows them.
-  return linked ? <WithTraffic>{list}</WithTraffic> : list();
+  // Traffic comes from two things a visitor may or may not be shown: the totals, and what a plan's cycle has used.
+  return shows('traffic') || shows('plan') ? <WithTraffic>{list}</WithTraffic> : list();
 }
 
 function WithTraffic({ children }: { children: (traffic: Traffic | null) => ReactNode }) {

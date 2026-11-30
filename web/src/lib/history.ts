@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { type History, type Range, api } from './api.ts';
+import { dataPath } from './viewer.ts';
 
 export const RANGE_SECONDS: Record<Range, number> = {
   '1h': 3600,
@@ -66,7 +67,7 @@ function refresh(range: Range): Promise<void> {
   if (hit && Date.now() - hit.at < MAX_AGE[range]) return Promise.resolve();
   let job = loading.get(range);
   if (!job) {
-    job = api<History>('GET', `/api/history?range=${range}`)
+    job = api<History>('GET', dataPath(`/api/history?range=${range}`))
       .then((data) => void cache.set(range, { at: Date.now(), data }))
       .finally(() => loading.delete(range));
     loading.set(range, job);
@@ -113,14 +114,24 @@ export interface Traffic {
 let traffic: { at: number; data: Traffic } | null = null;
 let trafficJob: Promise<void> | null = null;
 
-/** Traffic totals, refreshed every five minutes while something on screen shows them. */
-export function useTraffic(): Traffic | null {
+/** Drops what was fetched. The admin and a visitor are given different copies of the same things. */
+export function forgetData(): void {
+  cache.clear();
+  traffic = null;
+}
+
+/**
+ * Traffic totals, refreshed every five minutes while something on screen
+ * shows them. A page that will not show them says so and nothing is asked for.
+ */
+export function useTraffic(wanted = true): Traffic | null {
   const [, bump] = useState(0);
   useEffect(() => {
+    if (!wanted) return;
     let alive = true;
     const load = async () => {
       if (!traffic || Date.now() - traffic.at > 290_000) {
-        trafficJob ??= api<Traffic>('GET', '/api/traffic')
+        trafficJob ??= api<Traffic>('GET', dataPath('/api/traffic'))
           .then((data) => void (traffic = { at: Date.now(), data }))
           .catch(() => {})
           .finally(() => (trafficJob = null));
@@ -134,6 +145,6 @@ export function useTraffic(): Traffic | null {
       alive = false;
       window.clearInterval(timer);
     };
-  }, []);
-  return traffic?.data ?? null;
+  }, [wanted]);
+  return wanted ? (traffic?.data ?? null) : null;
 }

@@ -12,6 +12,7 @@ import { groupLabel, sameGroup } from '../lib/groups.ts';
 import { findRegion, placeLabel, serverTitle } from '../lib/places.ts';
 import { navigate } from '../lib/router.ts';
 import { ALERT_AT, C } from '../lib/theme.ts';
+import { isVisitor, shows } from '../lib/viewer.ts';
 import { CopyButton } from '../ui/CopyButton.tsx';
 import { Dialog } from '../ui/Dialog.tsx';
 import { type Build, Plot } from '../ui/Plot.tsx';
@@ -51,7 +52,10 @@ export function ServerScreen({ id }: { id: string }) {
   const [dialog, setDialog] = useState<'rename' | 'plan' | 'token' | 'delete' | 'update' | null>(null);
 
   const stored = useHistory(view === 'live' ? null : view);
-  const traffic = useTraffic();
+  // What a visitor is not shown is left out below: the page was not sent it, and a label over nothing says nothing.
+  const visitor = isVisitor();
+  const trafficShown = shows('traffic');
+  const traffic = useTraffic(trafficShown || shows('plan'));
   const memTotal = sample?.memTotal ?? 0;
   const series = useMemo(
     () => (view !== 'live' && stored ? seriesFor(stored, id, view, memTotal) : null),
@@ -101,20 +105,22 @@ export function ServerScreen({ id }: { id: string }) {
             </p>
           </div>
         </div>
-        <div className="-mx-3.5 flex">
-          <Button variant="ghost" size="sm" onClick={() => setDialog('rename')}>
-            <Pencil {...ICON} />
-            {t.edit}
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => setDialog('token')}>
-            <KeyRound {...ICON} />
-            {t.rotateToken}
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => setDialog('delete')}>
-            <Trash2 {...ICON} />
-            {t.delete}
-          </Button>
-        </div>
+        {!visitor && (
+          <div className="-mx-3.5 flex">
+            <Button variant="ghost" size="sm" onClick={() => setDialog('rename')}>
+              <Pencil {...ICON} />
+              {t.edit}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setDialog('token')}>
+              <KeyRound {...ICON} />
+              {t.rotateToken}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setDialog('delete')}>
+              <Trash2 {...ICON} />
+              {t.delete}
+            </Button>
+          </div>
+        )}
       </header>
 
       <section className="mt-12 grid grid-cols-2 gap-y-10 md:grid-cols-5">
@@ -122,26 +128,38 @@ export function ServerScreen({ id }: { id: string }) {
         <Figure
           label={t.memory}
           share={live ? percent(live.memUsed, live.memTotal) : undefined}
-          caption={live ? `${bytesText(live.memUsed)} / ${bytesText(live.memTotal)}` : ''}
+          caption={live && shows('sizes') ? `${bytesText(live.memUsed)} / ${bytesText(live.memTotal)}` : ''}
         />
         <Figure
           label={t.disk}
           share={live ? percent(live.diskUsed, live.diskTotal) : undefined}
-          caption={live ? `${bytesText(live.diskUsed)} / ${bytesText(live.diskTotal)}` : ''}
+          caption={live && shows('sizes') ? `${bytesText(live.diskUsed)} / ${bytesText(live.diskTotal)}` : ''}
         />
-        <Figure label={t.down} rate={live?.rxRate} caption={live ? t.sinceBootValue(bytesText(live.rxTotal)) : ''} />
-        <Figure label={t.up} rate={live?.txRate} caption={live ? t.sinceBootValue(bytesText(live.txTotal)) : ''} />
+        <Figure label={t.down} rate={live?.rxRate} caption={live && trafficShown ? t.sinceBootValue(bytesText(live.rxTotal)) : ''} />
+        <Figure label={t.up} rate={live?.txRate} caption={live && trafficShown ? t.sinceBootValue(bytesText(live.txTotal)) : ''} />
       </section>
 
       {/* The smaller live figures, on the same five columns as the large ones above. */}
       <dl className="mt-10 grid grid-cols-2 gap-y-6 border-t border-hair pt-6 md:grid-cols-5">
         <Fact label={t.load} value={live ? live.load.map((v) => v.toFixed(2)).join('  ') : '—'} />
-        <Fact label={t.processes} value={live ? String(live.procs) : '—'} />
-        <Fact label={t.tcp} value={live ? String(live.tcp) : '—'} />
-        <Fact label={t.udp} value={live ? String(live.udp) : '—'} />
+        {shows('system') && (
+          <>
+            <Fact label={t.processes} value={live ? String(live.procs) : '—'} />
+            <Fact label={t.tcp} value={live ? String(live.tcp) : '—'} />
+            <Fact label={t.udp} value={live ? String(live.udp) : '—'} />
+          </>
+        )}
         <Fact
           label="Swap"
-          value={live ? (live.swapTotal > 0 ? `${bytesText(live.swapUsed)} / ${bytesText(live.swapTotal)}` : t.swapOff) : '—'}
+          value={
+            !live
+              ? '—'
+              : live.swapTotal <= 0
+                ? t.swapOff
+                : shows('sizes')
+                  ? `${bytesText(live.swapUsed)} / ${bytesText(live.swapTotal)}`
+                  : `${percent(live.swapUsed, live.swapTotal).toFixed(1)}%`
+          }
         />
       </dl>
 
@@ -167,13 +185,16 @@ export function ServerScreen({ id }: { id: string }) {
       {LATENCY && <LatencyPanel id={id} series={series} live={view === 'live'} sample={live} />}
 
       <section className="mt-16 grid gap-x-12 gap-y-12 lg:grid-cols-3">
+        {(trafficShown || shows('plan')) && (
         <div>
-          <div className="mb-1 flex items-center justify-between">
+          <div className="mb-1 flex min-h-9 items-center justify-between">
             <h2 className="text-[20px] leading-7 font-medium">{t.traffic}</h2>
-            <Button variant="ghost" size="sm" className="-mr-3.5" onClick={() => setDialog('plan')}>
-              <Pencil {...ICON} />
-              {t.plan}
-            </Button>
+            {!visitor && (
+              <Button variant="ghost" size="sm" className="-mr-3.5" onClick={() => setDialog('plan')}>
+                <Pencil {...ICON} />
+                {t.plan}
+              </Button>
+            )}
           </div>
           <table className="w-full border-collapse text-[15px]">
             <thead>
@@ -191,17 +212,22 @@ export function ServerScreen({ id }: { id: string }) {
             </thead>
             <tbody className="tabular-nums">
               {cycle && <TrafficRow label={t.thisCycle(monthDay(cycle.since))} totals={{ rxBytes: cycle.rx, txBytes: cycle.tx }} />}
-              <TrafficRow label={t.last24h} totals={totals(traffic?.day[id])} />
-              <TrafficRow label={t.last30d} totals={totals(traffic?.month[id])} />
-              <tr className="border-t border-hair">
-                <td className="py-3 text-mid">{t.sinceBoot}</td>
-                <td className="py-3 text-right">{sample ? bytesText(sample.rxTotal) : '—'}</td>
-                <td className="py-3 text-right">{sample ? bytesText(sample.txTotal) : '—'}</td>
-              </tr>
+              {trafficShown && (
+                <>
+                  <TrafficRow label={t.last24h} totals={totals(traffic?.day[id])} />
+                  <TrafficRow label={t.last30d} totals={totals(traffic?.month[id])} />
+                  <tr className="border-t border-hair">
+                    <td className="py-3 text-mid">{t.sinceBoot}</td>
+                    <td className="py-3 text-right">{sample ? bytesText(sample.rxTotal) : '—'}</td>
+                    <td className="py-3 text-right">{sample ? bytesText(sample.txTotal) : '—'}</td>
+                  </tr>
+                </>
+              )}
             </tbody>
           </table>
           <PlanSummary plan={server.plan} cycle={cycle} now={now} />
         </div>
+        )}
         <div>
           <h2 className="mb-3 text-[20px] leading-7 font-medium">{t.system}</h2>
           <SystemList server={server} onUpdate={() => setDialog('update')} />
@@ -212,10 +238,14 @@ export function ServerScreen({ id }: { id: string }) {
         </div>
       </section>
 
-      <EditDialog open={dialog === 'rename' || dialog === 'plan'} atPlan={dialog === 'plan'} server={server} onClose={() => setDialog(null)} />
-      <TokenDialog open={dialog === 'token'} server={server} onClose={() => setDialog(null)} />
-      <DeleteDialog open={dialog === 'delete'} server={server} onClose={() => setDialog(null)} />
-      <UpdateDialog open={dialog === 'update'} server={server} onClose={() => setDialog(null)} />
+      {!visitor && (
+        <>
+          <EditDialog open={dialog === 'rename' || dialog === 'plan'} atPlan={dialog === 'plan'} server={server} onClose={() => setDialog(null)} />
+          <TokenDialog open={dialog === 'token'} server={server} onClose={() => setDialog(null)} />
+          <DeleteDialog open={dialog === 'delete'} server={server} onClose={() => setDialog(null)} />
+          <UpdateDialog open={dialog === 'update'} server={server} onClose={() => setDialog(null)} />
+        </>
+      )}
     </div>
   );
 }
@@ -473,13 +503,14 @@ function SystemList({ server, onUpdate }: { server: Server; onUpdate: () => void
   ) : (
     '—'
   );
-  const rows: [string, ReactNode][] = [
-    [t.os, h ? [platformName(h.platform), h.arch].filter(Boolean).join(t.listJoin) : '—'],
-    [t.kernel, h?.kernel || '—'],
-    [t.virt, h?.virt ? virtName(h.virt) : '—'],
-    [t.processor, h ? `${h.cpu || t.unknown}${t.listJoin}${t.cores(h.cores)}` : '—'],
-    ['Agent', agent],
-  ];
+  const os: [string, ReactNode] = [t.os, h ? [platformName(h.platform), h.arch].filter(Boolean).join(t.listJoin) : '—'];
+  // A visitor is given the system's name. The rest is there when the admin shows it, and the agent's version never is.
+  const rows: [string, ReactNode][] = shows('system')
+    ? [os, [t.kernel, h?.kernel || '—'], [t.virt, h?.virt ? virtName(h.virt) : '—'], [t.processor, h ? [h.cpu || t.unknown, h.cores ? t.cores(h.cores) : ''].filter(Boolean).join(t.listJoin) : '—']]
+    : h?.cores
+      ? [os, [t.processor, t.cores(h.cores)]]
+      : [os];
+  if (!isVisitor()) rows.push(['Agent', agent]);
   return (
     <dl className="text-[15px]">
       {rows.map(([k, v]) => (
@@ -501,7 +532,8 @@ function Whereabouts({ server, sample }: { server: Server; sample: Sample | unde
     <div className="border-t border-hair pt-4">
       <WorldMap nodes={mapNodes([server], sample ? { [server.id]: sample } : {}, () => true)} className="aspect-[144/54] w-full" />
       <p className="mt-4 text-[15px] leading-5">{place}</p>
-      <p className="mt-1 text-[13px] leading-5 text-low">{geo ? (geo.manual ? t.locationManual : t.locationAuto) : t.locationPending}</p>
+      {/* How the place came to be known is the admin's business. */}
+      {!isVisitor() && <p className="mt-1 text-[13px] leading-5 text-low">{geo ? (geo.manual ? t.locationManual : t.locationAuto) : t.locationPending}</p>}
     </div>
   );
 }

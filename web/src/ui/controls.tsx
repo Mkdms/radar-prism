@@ -7,7 +7,7 @@ import {
   useRef,
 } from 'react';
 import { cx } from '../lib/format.ts';
-import { navigate } from '../lib/router.ts';
+import { hrefTo, navigate } from '../lib/router.ts';
 
 const BUTTON =
   'inline-flex items-center justify-center gap-2 whitespace-nowrap font-medium transition-[background-color,color,transform] duration-150 ease-stack active:scale-[0.98] disabled:pointer-events-none disabled:opacity-40';
@@ -57,7 +57,7 @@ export function Tab({ selected, className, ...rest }: ButtonHTMLAttributes<HTMLB
 export function Link({ to, onClick, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { to: string }) {
   return (
     <a
-      href={to}
+      href={hrefTo(to)}
       onClick={(e) => {
         onClick?.(e);
         if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;

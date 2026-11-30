@@ -34,6 +34,7 @@ Run the panel for free on Cloudflare, or with Docker on a server of your own.
 - [Add a server](#add-a-server)
 - [How a server's region is found](#how-a-servers-region-is-found)
 - [The CVE page](#the-cve-page)
+- [The public page](#the-public-page)
 - [Maintenance](#maintenance)
 - [Resource use](#resource-use)
 - [Security](#security)
@@ -66,7 +67,8 @@ Three decisions shape it:
 | **Traffic and renewal** | A monthly allowance, a reset day and four ways of counting (down plus up, the larger of the two, down only, up only). Shows what is left and the renewal date, in red when it is near |
 | **Alerts** | Offline; CPU, memory or disk over a threshold for a while; traffic running out; renewal coming up. Sent by Telegram or a webhook, with an optional message on recovery |
 | **CVEs** | Optional and off by default. CVEs from three sources, Cloudflare Radar, the NVD and CISA KEV: a list to filter and search, a page for each CVE, one row for the CVEs that came out together for one product, a digest of new ones by severity, and a message at once for one that is being exploited. Every entry names its sources |
-| **Views** | Cards or a table, filtered by category and country; a node map; a wall display for a big screen; an optional public status page (off by default, showing only names, online state and load) |
+| **Views** | Cards or a table, filtered by category and country; a node map; a wall display for a big screen |
+| **Public page** | Optional and off by default. Read-only pages anyone can open without signing in, laid out like the panel's own. Whether they are the front page or at `/status`, what data they carry and which pages visitors can open is the admin's to tick |
 | **Account security** | Password plus an authenticator code (TOTP), recovery codes, throttled sign-in, a list of signed-in devices, an audit log |
 | **System details** | Distribution, kernel, processor, virtualization (KVM, Hyper-V, VMware, LXC, OpenVZ and others), agent version and a note when a newer one exists |
 | **Backup** | Export and restore the servers and settings; a self-hosted panel can also be backed up and moved as a whole volume |
@@ -283,6 +285,39 @@ The CVEs page gathers vulnerabilities as they are published. It is off by defaul
 
 The sources are read every 15 minutes (Radar), 30 minutes (NVD) and 2 hours (CISA). Nothing of yours is sent to them. A webhook receives the CVEs as data as well as text, under `cves`, with `kind` set to `cve` or `cve_exploited`. How batches are told, and how that was checked against real CVEs, is in [docs/cve.md](docs/cve.md) (in Chinese).
 
+## The public page
+
+To let others see how the servers are doing without signing in, turn it on under **Settings → Site → Public page**. It is the panel's own pages, read-only, and off by default.
+
+**Where it is**, one of three:
+
+| Choice | What happens |
+|---|---|
+| Nowhere | There is no public page |
+| At `/status` | Visitors open `https://your-domain/status`; the panel itself still asks for a sign-in |
+| As the front page | The panel's address opens the public page, with sign-in at the top right; `/status` opens it too |
+
+**What it shows**. Always, once it is on: each server's name and category, whether it is online, its country and the name of its system, CPU, memory and disk as percentages, network speed, load and uptime. The rest is ticked item by item, and each item says what it tells others:
+
+| Tick | Adds |
+|---|---|
+| Sizes | Cores, and how much memory and disk each server has and uses |
+| System details | System version, kernel version, processor model, kind of virtual machine, counts of processes and connections |
+| Traffic used | What each server moved in the last 24 hours, 30 days, this month and since it started, and the totals |
+| Plans | Traffic allowance, what is used and left, and the renewal date |
+| Server pages | A page for each server with up to 30 days of CPU, memory and bandwidth |
+| Node map (page) | Which countries the servers are in |
+| Wall (page) | The rotating display for a big screen |
+
+**Never shown, whatever is ticked**: a server's IP, its token, the agent's version, the note on a plan, the city or a place set by hand (visitors see the country), and anything of the panel's settings.
+
+- What is not ticked is not hidden on the page: the panel does not send it to visitors at all.
+- Visitors have nothing to add, edit or delete with, and the requests that do those need a session anyway.
+- To see what visitors see, sign in and open `/status`.
+- When a change is saved, visitors already watching are given the new set at once.
+- With server pages on, the bandwidth chart shows how much traffic there is, with or without "Traffic used".
+- At most 64 visitors at once. On Cloudflare, visitors count against the daily request allowance too.
+
 ## Maintenance
 
 | | Cloudflare | Your own server |
@@ -343,6 +378,7 @@ On the panel's side:
 - The password is stored with Argon2id. The authenticator secret and the Telegram token are stored encrypted.
 - Sign-in is throttled by the visitor's address, with a second, global limit on the authenticator code. The session cookie is `HttpOnly`, `Secure`, `SameSite=Strict` and bound to the host name.
 - Every request that changes something, and every WebSocket, is checked for the site it comes from. Pages carry a content security policy and load nothing from outside.
+- Without a session, all that can be read is what the admin has ticked for [the public page](#the-public-page). By default that is nothing.
 
 The risk that remains is **the moment of installing or updating**. The install command runs as root, and both the script and the agent come from your panel. Whoever controls the panel's deployment (the Cloudflare account, or root on the panel's server) could take over a server the next time you run the install command on it. The panel's sign-in password alone does not allow that: the panel has no interface for changing those files.
 

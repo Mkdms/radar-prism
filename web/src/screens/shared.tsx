@@ -6,6 +6,7 @@ import { dict, useT } from '../lib/i18n.ts';
 import { serverTitle } from '../lib/places.ts';
 import { hubNow } from '../lib/live.ts';
 import { ALERT_AT } from '../lib/theme.ts';
+import { shows } from '../lib/viewer.ts';
 import { type MapNode, cellKey } from '../ui/WorldMap.tsx';
 
 // Small pieces that more than one screen uses.
@@ -37,7 +38,8 @@ export function monthUse(server: Server, traffic: Traffic | null): MonthUse | nu
   // the list's own copy of its cycle stands in.
   const cycle = traffic?.cycle[server.id] ?? server.usage;
   if (cycle) return { cycle: true, used: counted(mode, cycle.rx, cycle.tx), quota: server.plan?.quota ?? 0, down: cycle.rx, up: cycle.tx };
-  if (!traffic) return null;
+  // Without the totals there is no figure for the month. A visitor shown plans alone sees a dash here, not a zero.
+  if (!traffic || !shows('traffic')) return null;
   const [down, up] = traffic.calendar?.[server.id] ?? [0, 0];
   return { cycle: false, used: counted(mode, down, up), quota: 0, down, up };
 }

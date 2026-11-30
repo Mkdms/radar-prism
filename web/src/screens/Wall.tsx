@@ -10,6 +10,7 @@ import { useT } from '../lib/i18n.ts';
 import { serverTitle } from '../lib/places.ts';
 import { getLatest, getRing, getServers, useLive } from '../lib/live.ts';
 import { ALERT_AT, CI } from '../lib/theme.ts';
+import { shows } from '../lib/viewer.ts';
 import { Plot } from '../ui/Plot.tsx';
 import { Reading } from '../ui/Reel.tsx';
 import { Button, Link } from '../ui/controls.tsx';
@@ -236,8 +237,12 @@ function Subject({ server, sample, state, now }: { server: Server; sample: Sampl
           <p className="mt-12 text-[18px] leading-7 text-mid tabular-nums">
             {t.load} {sample.load[0].toFixed(2)}
             <span className="mx-4 text-low">/</span>
-            {t.processes} {sample.procs}
-            <span className="mx-4 text-low">/</span>
+            {shows('system') && (
+              <>
+                {t.processes} {sample.procs}
+                <span className="mx-4 text-low">/</span>
+              </>
+            )}
             {t.upFor(duration(now / 1000 - sample.boot))}
           </p>
         </>

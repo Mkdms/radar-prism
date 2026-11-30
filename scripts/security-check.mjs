@@ -92,7 +92,9 @@ try {
     step(`the linux/${arch} agent the panel serves is built from the current source`, () => {
       const file = `prism-agent-linux-${arch}`;
       const out = join(again, file);
-      sh(go, ['build', '-trimpath', '-ldflags', `-s -w -X main.version=${version}`, '-o', out, '.'], { cwd: agent, env: { ...process.env, GOOS: 'linux', GOARCH: arch, CGO_ENABLED: '0' } });
+      // Without the stamp of the commit it was built at, a build depends on the source and the version alone,
+      // so the same source gives the same file whatever state the working copy is in.
+      sh(go, ['build', '-trimpath', '-buildvcs=false', '-ldflags', `-s -w -X main.version=${version}`, '-o', out, '.'], { cwd: agent, env: { ...process.env, GOOS: 'linux', GOARCH: arch, CGO_ENABLED: '0' } });
       const hash = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
       if (hash(out) !== hash(join(root, 'web', 'public', 'agent', file))) throw new Error(`${file} differs from a fresh build of version ${version}: run "pnpm build:agent"`);
     });

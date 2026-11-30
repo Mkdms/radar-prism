@@ -27,7 +27,9 @@ mkdirSync(served, { recursive: true });
 for (const [os, arch] of targets) {
   const out = join(root, 'dist', `prism-agent-${os}-${arch}${os === 'windows' ? '.exe' : ''}`);
   try {
-    execFileSync(go, ['build', '-trimpath', '-ldflags', `-s -w -X main.version=${version}`, '-o', out, '.'], {
+    // Without the stamp of the commit it was built at, a build depends on the source and the version alone,
+    // so the same source gives the same file whatever state the working copy is in.
+    execFileSync(go, ['build', '-trimpath', '-buildvcs=false', '-ldflags', `-s -w -X main.version=${version}`, '-o', out, '.'], {
       cwd: join(root, 'agent'),
       env: { ...process.env, GOOS: os, GOARCH: arch, CGO_ENABLED: '0' },
       stdio: 'inherit',

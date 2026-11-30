@@ -315,6 +315,14 @@
   }
 }
 
+/*
+ * A dialog's entrance: the same rise, on the sheet. It leaves nothing behind
+ * once it is over, so the sheet is not left with a transform of its own.
+ */
+dialog[open].sheet-in {
+  animation: rise 500ms var(--ease-stack) backwards;
+}
+
 /* Charts */
 .uplot {
   font-family: inherit;
@@ -335,7 +343,8 @@
 
   .sample-line > i,
   .rise,
-  .menu-in {
+  .menu-in,
+  dialog[open].sheet-in {
     animation: none;
   }
 

@@ -33,6 +33,7 @@ import { type Delivery, type Gauge, WORDING, bytesText, sendTelegram, sendWebhoo
 import { type Cve, digestMessages, exploitedMessage, feedsFrom, forWebhook, kindOf } from './cve.ts';
 import { CveStore } from './cve-store.ts';
 import { type Meter, PACE_MINUTES, type Watch, allowance, judge, meterAt, perDay, share, used } from './quota.ts';
+import { pointForVisitors, sampleForVisitors, serverForVisitors } from './public.ts';
 import { type Settings, mergeSettings, visible, withDefaults } from './settings.ts';
 import {
   HttpError,
@@ -180,6 +181,9 @@ export class Hub extends DurableObject<Env> {
   private usageCache: { at: number; byId: Map<string, Usage> } | null = null;
   private alertKeys: Set<string> | null = null;
   private trafficCache: { at: number; body: string } | null = null;
+  /** What visitors were last given of the traffic totals and of each range of history. Anyone may ask, as often as they like. */
+  private publicTraffic: { at: number; body: string } | null = null;
+  private publicHistory = new Map<string, { at: number; body: string }>();
   /** Minutes in a row each gauge has spent over its limit. */
   private over = new Map<string, number>();
   /** Minutes in a row a reported gauge has been back under its limit. */
@@ -241,6 +245,7 @@ export class Hub extends DurableObject<Env> {
     if (path === '/api/state' && method === 'GET') {
       return json({ setup: !this.admin(), authed: !!(await this.session(req)), public: this.settings().publicPage, selfHosted: this.selfHosted });
     }
+    if (path.startsWith('/api/public/') && method === 'GET') return this.publicRead(path.slice('/api/public/'.length), url);
     if (path === '/api/setup/begin' && method === 'POST') return this.setupBegin(req);
     if (path === '/api/setup/finish' && method === 'POST') return this.setupFinish(req);
     if (path === '/api/login' && method === 'POST') return this.login(req);
@@ -793,7 +798,7 @@ export class Hub extends DurableObject<Env> {
     this.latest.set(id, s);
     this.remember(id, s);
     this.broadcast({ type: 'sample', id, s });
-    this.broadcastPublic(() => ({ type: 'sample', id, s: forPublic(s) }));
+    this.broadcastPublic(() => ({ type: 'sample', id, s: sampleForVisitors(s, this.settings().publicPage) }));
   }
 
   private remember(id: string, s: Sample): void {
@@ -893,11 +898,18 @@ export class Hub extends DurableObject<Env> {
   private async storeSettings(next: Settings, token?: string): Promise<void> {
     if (token !== undefined && next.telegram) next.telegram.token = await seal(token, this.env.APP_SECRET);
     const paced = this.settings().interval !== next.interval;
+    const reshown = JSON.stringify(this.settings().publicPage) !== JSON.stringify(next.publicPage);
     this.setMeta('settings', JSON.stringify(next));
     this.settingsCache = next;
     this.usageCache = null;
     this.trafficCache = null;
-    if (!next.publicPage) for (const ws of this.ctx.getWebSockets('public')) hangUp(ws, 'the status page was turned off');
+    // Visitors are told to go when what they may see changes. Their pages ask again and get the new answer, or none.
+    // They are told in a message, as a session that ended is: the close alone can take seconds to arrive.
+    if (reshown) {
+      this.publicTraffic = null;
+      this.publicHistory.clear();
+      for (const ws of this.ctx.getWebSockets('public')) dismiss(ws, 'the public page changed');
+    }
     // A new interval reaches an agent when it connects, so every agent is asked to connect again: back within seconds.
     if (paced) for (const ws of this.ctx.getWebSockets('agent')) hangUp(ws, 'the report interval changed');
     // A channel that was just added should hear about servers that are already gone,
@@ -1529,33 +1541,102 @@ export class Hub extends DurableObject<Env> {
     return json({ ok: true, servers: rows.length });
   }
 
-  // ------------------------------------------------------------ status page
+  // ------------------------------------------------------------ public page
 
-  /** What anyone may see when the status page is on: names and load, nothing that locates or identifies a machine. */
+  /**
+   * The servers as visitors get them. Everything a visitor is sent goes
+   * through public.ts, which leaves out what the admin has not chosen to show.
+   */
   private publicList(): unknown[] {
+    const shown = this.settings().publicPage;
     return this.sql
-      .exec<ServerRow>('SELECT id, name, grp, last_seen, info, geo FROM servers ORDER BY created_at, id')
+      .exec<ServerRow>('SELECT id, name, grp, last_seen, info, geo, plan FROM servers ORDER BY created_at, id')
       .toArray()
-      .map((r) => ({
-        id: r.id,
-        name: r.name,
-        group: r.grp,
-        lastSeen: r.last_seen,
-        online: this.online(r.id),
-        platform: r.info ? (JSON.parse(r.info) as Host).platform : '',
-        country: r.geo ? (JSON.parse(r.geo) as Geo).country : '',
-      }));
+      .map((r) =>
+        serverForVisitors(
+          {
+            id: r.id,
+            name: r.name,
+            group: r.grp,
+            lastSeen: r.last_seen,
+            online: this.online(r.id),
+            host: r.info ? (JSON.parse(r.info) as Host) : null,
+            geo: r.geo ? (JSON.parse(r.geo) as Geo) : null,
+            plan: r.plan ? (JSON.parse(r.plan) as Plan) : null,
+            usage: r.plan ? (this.usage().get(r.id) ?? null) : null,
+          },
+          shown,
+        ),
+      );
   }
 
   private publicConnect(): Response {
-    if (!this.settings().publicPage) throw new HttpError(403, 'the status page is off');
+    const shown = this.settings().publicPage;
+    if (shown.at === 'off') throw new HttpError(403, 'the public page is off');
     if (this.ctx.getWebSockets('public').length >= MAX_PUBLIC) throw new HttpError(503, 'too many open dashboards');
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], ['public']);
     pair[1].serializeAttachment({ k: 'public' } satisfies Attachment);
-    const latest = Object.fromEntries([...this.latest].map(([id, s]) => [id, forPublic(s)]));
+    const latest = Object.fromEntries([...this.latest].map(([id, s]) => [id, sampleForVisitors(s, shown)]));
     pair[1].send(JSON.stringify({ type: 'init', now: Date.now(), servers: this.publicList(), latest }));
     return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  /**
+   * What the public pages ask for besides their live connection: the last few
+   * minutes for the charts to start from, stored history for a server's page,
+   * and traffic totals. The last two are given only when the admin shows them,
+   * and each answer is kept for a while, because anyone may ask as often as
+   * they like and the asking must not cost a pass over the tables each time.
+   */
+  private publicRead(what: string, url: URL): Response {
+    const shown = this.settings().publicPage;
+    if (shown.at === 'off') throw new HttpError(403, 'the public page is off');
+    const now = nowSec();
+    if (what === 'recent') return json(Object.fromEntries(this.recent));
+
+    if (what === 'history') {
+      if (!shown.server) throw new HttpError(403, 'not shown');
+      const name = url.searchParams.get('range') ?? '1h';
+      const range = RANGES[name];
+      if (!range) throw new HttpError(400, 'range must be one of ' + Object.keys(RANGES).join(', '));
+      const kept = this.publicHistory.get(name);
+      if (kept && now - kept.at < (range.table === 'minutes' ? 55 : 600)) return new Response(kept.body, { headers: JSON_HEADERS });
+      // Only the servers there are now: one that was deleted has no page to draw its past on.
+      const listed = new Set(this.sql.exec<{ id: string }>('SELECT id FROM servers').toArray().map((r) => r.id));
+      const points = this.sql
+        .exec<DataRow>(`SELECT t, data FROM ${range.table} WHERE t >= ? ORDER BY t`, now - range.seconds)
+        .toArray()
+        .map((row) => {
+          const d: Record<string, unknown> = {};
+          for (const [id, point] of Object.entries(JSON.parse(row.data) as Record<string, Point>)) {
+            if (listed.has(id)) d[id] = pointForVisitors(point, this.latest.get(id)?.memTotal ?? 0, shown);
+          }
+          return { t: row.t, d };
+        });
+      const body = JSON.stringify({ step: range.step, points });
+      this.publicHistory.set(name, { at: now, body });
+      return new Response(body, { headers: JSON_HEADERS });
+    }
+
+    if (what === 'traffic') {
+      if (!shown.traffic && !shown.plan) throw new HttpError(403, 'not shown');
+      this.traffic();
+      const all = this.trafficCache!;
+      if (!this.publicTraffic || this.publicTraffic.at !== all.at) {
+        const full = JSON.parse(all.body) as Record<'day' | 'month' | 'calendar' | 'cycle', unknown>;
+        // The totals go with "traffic"; what a server has used of its own billing cycle goes with its plan.
+        const body = JSON.stringify({
+          day: shown.traffic ? full.day : {},
+          month: shown.traffic ? full.month : {},
+          calendar: shown.traffic ? full.calendar : {},
+          cycle: shown.plan ? full.cycle : {},
+        });
+        this.publicTraffic = { at: all.at, body };
+      }
+      return new Response(this.publicTraffic.body, { headers: JSON_HEADERS });
+    }
+    throw new HttpError(404, 'not found');
   }
 
   private broadcastPublic(build: () => unknown): void {
@@ -1590,20 +1671,6 @@ function hangUp(ws: WebSocket, reason: string): void {
   } catch {
     // already closed
   }
-}
-
-/** A reading as the status page gets it: shares and rates, no totals or counts. */
-function forPublic(s: Sample): unknown {
-  return {
-    t: s.t,
-    cpu: s.cpu,
-    mem: s.memTotal ? Math.round((s.memUsed / s.memTotal) * 1000) / 10 : 0,
-    disk: s.diskTotal ? Math.round((s.diskUsed / s.diskTotal) * 1000) / 10 : 0,
-    rxRate: s.rxRate,
-    txRate: s.txRate,
-    load: s.load[0],
-    boot: s.boot,
-  };
 }
 
 /**

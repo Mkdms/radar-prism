@@ -114,7 +114,7 @@ pnpm cf:deploy
 
 第二个应用必须有：服务器上的 Agent 和安装命令没法通过 Access 登录。放行的只有 Agent 的上报入口（它自己校验 Token）、安装脚本和 Agent 程序文件。
 
-如果开了公开状态页，还要用同样的 Bypass 放行 `/status`、`/ws/public`、`/api/state`、`/assets/*`、`/theme.js`、`/favicon.svg`。
+如果开了公开页面并放在 `/status`，还要用同样的 Bypass 放行 `/status`、`/status/*`、`/ws/public`、`/api/state`、`/api/public/*`、`/assets/*`、`/theme.js`、`/favicon.svg`。把公开页面设成"作为首页"和用 Access 挡住整个域名是两回事，不要一起用：访客在首页就会被 Access 拦下。
 
 ## 取消部署
 

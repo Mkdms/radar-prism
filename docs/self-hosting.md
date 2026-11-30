@@ -148,7 +148,7 @@ docker compose up -d
 
 数据和密钥都在卷里，不受影响。Agent 有新版本时，面板会在服务器页面提示，到那台服务器上再运行一次安装命令即可。
 
-想固定在某个版本，在 `.env` 里加一行，例如 `PRISM_IMAGE=ghcr.io/mkdms/radar-prism:0.2.5`。
+想固定在某个版本，在 `.env` 里加一行，例如 `PRISM_IMAGE=ghcr.io/mkdms/radar-prism:0.2.6`。
 
 ## 备份和搬家
 

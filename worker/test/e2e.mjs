@@ -399,7 +399,7 @@ async function main() {
 
     console.log('admin area');
     r = await api('GET', '/api/settings');
-    check('settings start from the defaults', r.status === 200 && r.data.publicPage === false && r.data.rules.offlineAfter === 120 && r.data.telegram === null, r.data);
+    check('settings start from the defaults', r.status === 200 && r.data.publicPage.at === 'off' && r.data.rules.offlineAfter === 120 && r.data.telegram === null, r.data);
     r = await api('PUT', '/api/settings', { rules: { cpu: 5 } });
     check('a threshold outside its range is refused', r.status === 400, r.status);
     r = await api('PUT', '/api/settings', { telegram: { chat: '12345', token: '123456:' + 'A'.repeat(35) } });
@@ -468,23 +468,86 @@ async function main() {
       [billed.plan, billed.usage],
     );
 
-    r = await api('GET', '/api/state', undefined, { auth: false });
-    check('the state says the status page is on', r.data?.public === true, r.data);
-    check('the status page socket needs no session', (await handshake('/ws/public', { Origin: ORIGIN })) === 101);
-    check('the status page socket refuses another origin', (await handshake('/ws/public', { Origin: 'https://evil.example' })) === 403);
-    const publicSocket = new WebSocket(`ws://127.0.0.1:${PORT}/ws/public`, { headers: { Origin: ORIGIN } });
-    const publicMessages = [];
-    publicSocket.addEventListener('message', (e) => publicMessages.push(JSON.parse(e.data)));
-    await sleep(2500);
-    const shownServer = publicMessages.find((m) => m.type === 'init')?.servers?.[0] ?? {};
-    const shownSample = publicMessages.find((m) => m.type === 'sample')?.s ?? {};
+    console.log('the public page');
+    const PARTS = ['sizes', 'system', 'traffic', 'plan', 'server', 'nodes', 'wall'];
+    const anyone = (path) => api('GET', path, undefined, { auth: false });
+    // What a visitor is sent: the server from the first message, and a reading.
+    const visit = async () => {
+      const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws/public`, { headers: { Origin: ORIGIN } });
+      const messages = [];
+      ws.addEventListener('message', (e) => messages.push(JSON.parse(e.data)));
+      await sleep(2500);
+      ws.close();
+      const init = messages.find((m) => m.type === 'init');
+      return { server: init?.servers?.find((s) => s.id === id) ?? {}, sample: messages.find((m) => m.type === 'sample' && m.id === id)?.s ?? init?.latest?.[id] ?? {}, all: JSON.stringify(messages) };
+    };
+
+    r = await anyone('/api/state');
+    check('the old yes-or-no setting puts the page at /status and shows nothing more', r.data?.public?.at === 'status' && PARTS.every((k) => r.data.public[k] === false), r.data?.public);
+    check('the public socket needs no session', (await handshake('/ws/public', { Origin: ORIGIN })) === 101);
+    check('the public socket refuses another origin', (await handshake('/ws/public', { Origin: 'https://evil.example' })) === 403);
+    let seen = await visit();
+    let v = seen.server;
     check(
-      'the status page gets names and load, and nothing that identifies a machine',
-      shownServer.name === 'renamed box' && shownServer.online === true && !('host' in shownServer) && !('geo' in shownServer) && !('plan' in shownServer) && shownServer.country === 'JP',
-      shownServer,
+      'a visitor gets each server in the shape the admin does, without what would identify the machine',
+      v.name === 'renamed box' && v.online === true && v.createdAt === 0 && v.plan === null && v.usage === null && v.host?.agent === '' && v.host.kernel === '' && v.host.cpu === '' && v.host.virt === '' && v.host.arch === '' && v.host.cores === 0 && v.host.platform !== '' && !v.host.platform.includes(' '),
+      v,
     );
-    check('its readings carry shares and rates only', shownSample.cpu >= 0 && shownSample.mem > 0 && !('rxTotal' in shownSample) && !('procs' in shownSample) && !('ping' in shownSample), shownSample);
-    publicSocket.close();
+    check(
+      'its place is the country and one point for the whole country, not where the admin put it',
+      v.geo?.country === billed.geo.country && v.geo.city === '' && v.geo.manual === false && (v.geo.lat !== billed.geo.lat || v.geo.lon !== billed.geo.lon),
+      [v.geo, billed.geo],
+    );
+    let reading = seen.sample;
+    check(
+      'its readings carry shares and speeds, with memory and disk as parts of a hundred',
+      reading.cpu >= 0 && reading.memTotal === 100 && reading.memUsed > 0 && reading.memUsed <= 100 && reading.diskTotal === 100 && reading.rxTotal === 0 && reading.txTotal === 0 && reading.procs === 0 && reading.tcp === 0 && reading.udp === 0 && !('ping' in reading),
+      reading,
+    );
+    check('nothing sent to a visitor holds the note on a plan, the agent version or a token', !seen.all.includes('yearly') && !seen.all.includes(billed.host.agent) && !seen.all.includes(token.split('.')[1]), seen.all.slice(0, 300));
+    r = await anyone('/api/public/recent');
+    check('a visitor can start the charts from the last few minutes', r.status === 200 && Array.isArray(r.data?.[id]), Object.keys(r.data ?? {}));
+    check('history and traffic totals are refused until the admin shows them', (await anyone('/api/public/history?range=1h')).status === 403 && (await anyone('/api/public/traffic')).status === 403);
+    check("the admin's own data stays behind the session", (await anyone('/api/servers')).status === 401 && (await anyone('/api/history?range=1h')).status === 401 && (await anyone('/api/traffic')).status === 401 && (await anyone('/api/settings')).status === 401);
+    r = await api('PUT', '/api/settings', { publicPage: { at: 'everywhere' } });
+    const refusedPlace = r.status;
+    r = await api('PUT', '/api/settings', { publicPage: { sizes: 'yes' } });
+    check('a place or a choice the page does not have is refused', refusedPlace === 400 && r.status === 400, [refusedPlace, r.status]);
+
+    // Everything on, as the front page. A visitor already watching is hung up on, so the page asks again.
+    const watching = new WebSocket(`ws://127.0.0.1:${PORT}/ws/public`, { headers: { Origin: ORIGIN } });
+    let hungUp = false;
+    watching.addEventListener('message', (e) => (hungUp ||= JSON.parse(e.data).type === 'bye'));
+    await sleep(500);
+    r = await api('PUT', '/api/settings', { publicPage: { at: 'root', sizes: true, system: true, traffic: true, plan: true, server: true, nodes: true, wall: true } });
+    check('the admin can put the page at the front and choose what it shows', r.status === 200 && r.data.publicPage.at === 'root' && PARTS.every((k) => r.data.publicPage[k] === true), r.data?.publicPage);
+    await sleep(800);
+    check('a visitor already watching is told to ask again when what is shown changes', hungUp);
+    watching.close();
+    seen = await visit();
+    v = seen.server;
+    check(
+      'with everything shown a visitor gets sizes, system details and the plan',
+      v.host?.cores === billed.host.cores && v.host.kernel === billed.host.kernel && v.host.platform === billed.host.platform && v.plan?.quota === 5e11 && v.plan.expires === '2099-01-31' && v.usage?.since > 0,
+      v,
+    );
+    check('and still not the note, the agent version, the city, the spot or when the server was added', v.plan?.note === '' && v.host?.agent === '' && v.geo?.city === '' && (v.geo.lat !== billed.geo.lat || v.geo.lon !== billed.geo.lon) && v.createdAt === 0 && !seen.all.includes('yearly'), v);
+    reading = seen.sample;
+    check('readings then carry amounts and counts', reading.memTotal > 100 && reading.diskTotal > 100 && reading.procs > 0 && reading.rxTotal >= 0 && !('ping' in reading), reading);
+    r = await anyone('/api/public/history?range=1h');
+    const drawn = new Set((r.data?.points ?? []).flatMap((p) => Object.values(p.d).flatMap((d) => Object.keys(d))));
+    check('stored history is given for the charts, and only what they draw', r.status === 200 && r.data.step === 60 && [...drawn].every((k) => ['c', 'cx', 'm', 'rx', 'tx'].includes(k)), [r.status, [...drawn]]);
+    check('an unknown range is refused', (await anyone('/api/public/history?range=forever')).status === 400);
+    r = await anyone('/api/public/traffic');
+    check('traffic totals are given, with what the plan has used', r.status === 200 && 'day' in r.data && 'month' in r.data && 'calendar' in r.data && r.data.cycle?.[id]?.since > 0, r.data);
+    r = await api('PUT', '/api/settings', { publicPage: { traffic: false } });
+    r = await anyone('/api/public/traffic');
+    check('with traffic hidden and plans shown, only the plan\'s own use is given', r.status === 200 && Object.keys(r.data.day).length === 0 && Object.keys(r.data.calendar).length === 0 && r.data.cycle?.[id]?.since > 0, r.data);
+
+    r = await api('PUT', '/api/settings', { publicPage: { at: 'off' } });
+    r = await anyone('/api/state');
+    const off = r.data?.public?.at;
+    check('turned off, visitors get nothing at all', off === 'off' && (await handshake('/ws/public', { Origin: ORIGIN })) === 403 && (await anyone('/api/public/recent')).status === 403 && (await anyone('/api/public/history?range=1h')).status === 403 && (await anyone('/api/public/traffic')).status === 403, off);
 
     r = await api('GET', '/api/account/sessions');
     check('the session list shows this session', r.data?.sessions?.length === 1 && r.data.sessions[0].current === true && r.data.sessions[0].id.length === 12, r.data);

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { type Host, type Sample, type Server, api } from './api.ts';
+import { dataPath, isVisitor } from './viewer.ts';
 
 /**
  * The live picture of every server, fed by one WebSocket to the hub.
@@ -121,7 +122,7 @@ function lastAtOrBefore(times: number[], t: number): number {
 async function prefill(): Promise<void> {
   let recent: Record<string, number[][]>;
   try {
-    recent = await api<Record<string, number[][]>>('GET', '/api/recent');
+    recent = await api<Record<string, number[][]>>('GET', dataPath('/api/recent'));
   } catch {
     return; // the charts simply fill as readings arrive
   }
@@ -227,15 +228,21 @@ function tickTotal(): void {
   emit();
 }
 
-/** Opens the connection and keeps it open. Returns a function that closes it for good. */
+/**
+ * Opens the connection and keeps it open. Returns a function that closes it
+ * for good. A visitor's connection is the public one: the same messages, with
+ * less in them. `signedOut` is called when the hub will not have this viewer
+ * any more: the session ended, or what visitors may see was changed.
+ */
 export function connect(signedOut: () => void): () => void {
+  const visitor = isVisitor();
   let ws: WebSocket | null = null;
   let stopped = false;
   let attempts = 0;
   let retryTimer = 0;
 
   const open = (): void => {
-    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+    ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${visitor ? '/ws/public' : '/ws'}`);
     ws.onopen = () => {
       attempts = 0;
     };
@@ -257,8 +264,10 @@ export function connect(signedOut: () => void): () => void {
 
   const retry = async (): Promise<void> => {
     attempts++;
+    // The hub hangs up on visitors when the admin changes what they may see. The app asks what that is now.
+    if (visitor) signedOut();
     // A refused handshake looks like any other close, so ask whether the session still stands.
-    if (attempts >= 2) {
+    else if (attempts >= 2) {
       try {
         const state = await api<{ authed: boolean }>('GET', '/api/state');
         if (!state.authed) return signedOut();

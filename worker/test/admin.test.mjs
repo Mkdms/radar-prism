@@ -57,7 +57,9 @@ test('daysUntil counts calendar days in the zone', () => {
 test('mergeSettings changes only what is given and checks every value', () => {
   const base = withDefaults(null);
   const { next } = mergeSettings(base, { publicPage: true, tz: 'Asia/Seoul', lang: 'ko', rules: { disk: 0, offlineAfter: 300 } });
-  assert.equal(next.publicPage, true);
+  // The page used to be a plain yes or no for /status; that still reads as it did.
+  assert.equal(next.publicPage.at, 'status');
+  assert.equal(next.publicPage.sizes, false);
   assert.equal(next.tz, 'Asia/Seoul');
   assert.equal(next.lang, 'ko');
   assert.deepEqual(next.rules, { ...DEFAULTS.rules, disk: 0, offlineAfter: 300 });

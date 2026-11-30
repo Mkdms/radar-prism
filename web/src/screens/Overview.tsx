@@ -8,6 +8,7 @@ import { useTraffic } from '../lib/history.ts';
 import { regionName, useT } from '../lib/i18n.ts';
 import { getLatest, getServers, getStatus, getTotalRing, useLive } from '../lib/live.ts';
 import { C } from '../lib/theme.ts';
+import { isVisitor, shows } from '../lib/viewer.ts';
 import { Menu } from '../ui/Menu.tsx';
 import { Plot } from '../ui/Plot.tsx';
 import { Reading } from '../ui/Reel.tsx';
@@ -42,7 +43,8 @@ export function Overview({ onAdd }: { onAdd: () => void }) {
   const t = useT();
   const [filter, setFilter] = useState<string | null>(null);
   const [country, setCountry] = useState('');
-  const traffic = useTraffic();
+  // A visitor is shown the traffic totals only when the admin has chosen to.
+  const traffic = useTraffic(shows('traffic'));
 
   // The countries the servers are in, the one with most servers first: the filter offers these and no others.
   const perCountry = new Map<string, number>();
@@ -102,7 +104,8 @@ export function Overview({ onAdd }: { onAdd: () => void }) {
     lead = t.connectingLead;
   } else if (servers.length === 0) {
     headline = t.noServers;
-    lead = t.noServersLead;
+    // How to add one is for whoever can.
+    lead = isVisitor() ? '' : t.noServersLead;
   } else {
     headline =
       down > 0 ? (
@@ -116,7 +119,8 @@ export function Overview({ onAdd }: { onAdd: () => void }) {
       ) : (
         t.nOnline(online.length)
       );
-    lead = reporting ? t.fleetLead(cores, bytesText(memory)) : t.noneOnline;
+    // Cores and memory are sizes: without them there is nothing to add up.
+    lead = !reporting ? t.noneOnline : shows('sizes') ? t.fleetLead(cores, bytesText(memory)) : '';
   }
   const hasServers = servers.length > 0;
 
@@ -147,10 +151,10 @@ export function Overview({ onAdd }: { onAdd: () => void }) {
         <div className="mx-auto flex max-w-[1520px] flex-col gap-12 px-6 pt-10 pb-14 sm:px-8 lg:flex-row lg:items-end lg:justify-between lg:pb-16">
           <div className="rise max-w-[640px]">
             <h1 className="text-[44px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[56px]">{headline}</h1>
-            <p className="mt-5 text-[18px] leading-7 text-mid">{lead}</p>
+            {lead && <p className="mt-5 text-[18px] leading-7 text-mid">{lead}</p>}
             {due > 0 && <p className="mt-2 text-[15px] leading-6 text-alert">{t.nDue(due, DUE_SOON)}</p>}
             {hasServers ? (
-              <Link
+              shows('wall') && <Link
                 to="/wall"
                 className="mt-9 inline-flex h-12 items-center gap-2 edge rounded-xl bg-control px-5 text-[16px] font-medium text-on-control transition-[background-color,transform] duration-150 ease-stack hover:bg-control-hi active:scale-[0.98]"
               >
@@ -158,7 +162,7 @@ export function Overview({ onAdd }: { onAdd: () => void }) {
                 <ChevronRight {...ICON} />
               </Link>
             ) : (
-              status !== 'connecting' && (
+              status !== 'connecting' && !isVisitor() && (
                 <Button size="lg" className="mt-9" onClick={onAdd}>
                   {t.addServer}
                   <ChevronRight {...ICON} />
@@ -171,9 +175,13 @@ export function Overview({ onAdd }: { onAdd: () => void }) {
             <dl className="rise grid grid-cols-2 gap-x-12 gap-y-8 sm:grid-cols-3 lg:w-[400px] lg:shrink-0 lg:grid-cols-2">
               <Stat value={rxFigure.value} unit={rxFigure.unit} label={t.downTotal} />
               <Stat value={txFigure.value} unit={txFigure.unit} label={t.upTotal} />
-              <Stat value={monthDownFigure.value} unit={monthDownFigure.unit} label={t.monthDown} />
-              <Stat value={monthUpFigure.value} unit={monthUpFigure.unit} label={t.monthUp} />
-              <Stat value={dayFigure.value} unit={dayFigure.unit} label={t.dayTraffic} />
+              {shows('traffic') && (
+                <>
+                  <Stat value={monthDownFigure.value} unit={monthDownFigure.unit} label={t.monthDown} />
+                  <Stat value={monthUpFigure.value} unit={monthUpFigure.unit} label={t.monthUp} />
+                  <Stat value={dayFigure.value} unit={dayFigure.unit} label={t.dayTraffic} />
+                </>
+              )}
               <Stat value={(reporting ? cpu / reporting : 0).toFixed(1)} unit="%" label={t.avgCpu} />
             </dl>
           )}

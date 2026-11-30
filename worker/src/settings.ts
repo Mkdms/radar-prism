@@ -1,6 +1,7 @@
 import { safeZone } from './billing.ts';
 import { CVE_DEFAULTS, type CveSettings, mergeCveSettings } from './cve.ts';
 import { type Lang, LANGS, webhookUrl } from './notify.ts';
+import { PUBLIC_OFF, type PublicPage, mergePublic, publicFrom } from './public.ts';
 import { str } from './util.ts';
 
 /** When to raise an alert. A value of 0 turns that alert off. */
@@ -24,8 +25,8 @@ export interface Rules {
 }
 
 export interface Settings {
-  /** Lets anyone see the read-only status page without signing in. */
-  publicPage: boolean;
+  /** The read-only pages anyone may see without signing in: where they are and how much they show. See public.ts. */
+  publicPage: PublicPage;
   /** IANA time zone, used for traffic cycles and renewal dates. */
   tz: string;
   /** Language of alert messages. */
@@ -41,7 +42,7 @@ export interface Settings {
 }
 
 export const DEFAULTS: Settings = {
-  publicPage: false,
+  publicPage: PUBLIC_OFF,
   tz: 'UTC',
   lang: 'zh',
   telegram: null,
@@ -53,7 +54,13 @@ export const DEFAULTS: Settings = {
 
 /** Stored settings with any field missing from an older version filled in. */
 export function withDefaults(stored: Partial<Settings> | null): Settings {
-  return { ...DEFAULTS, ...stored, rules: { ...DEFAULTS.rules, ...stored?.rules }, cve: { ...DEFAULTS.cve, ...stored?.cve } };
+  return {
+    ...DEFAULTS,
+    ...stored,
+    publicPage: publicFrom(stored?.publicPage),
+    rules: { ...DEFAULTS.rules, ...stored?.rules },
+    cve: { ...DEFAULTS.cve, ...stored?.cve },
+  };
 }
 
 /** What the panel is shown: everything except the bot token itself. */
@@ -79,8 +86,8 @@ export function mergeSettings(current: Settings, patch: Record<string, unknown>)
   let token: string | undefined;
 
   if (patch.publicPage !== undefined) {
-    if (typeof patch.publicPage !== 'boolean') throw new Error('publicPage must be true or false');
-    next.publicPage = patch.publicPage;
+    // A backup from before the page had choices carries a plain yes or no.
+    next.publicPage = typeof patch.publicPage === 'boolean' ? publicFrom(patch.publicPage) : mergePublic(current.publicPage, patch.publicPage);
   }
   if (patch.tz !== undefined) {
     if (typeof patch.tz !== 'string' || safeZone(patch.tz) !== patch.tz) throw new Error('unknown time zone');
