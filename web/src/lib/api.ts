@@ -32,6 +32,8 @@ export interface Plan {
   mode: 'sum' | 'max' | 'down' | 'up';
   /** YYYY-MM-DD, or ''. */
   expires: string;
+  /** How many months a renewal pays for, or 0 when that is not set. */
+  renew?: number;
   note: string;
 }
 
@@ -48,6 +50,8 @@ export interface Server {
   plan: Plan | null;
   /** Traffic moved since the current cycle began, when the plan has a cycle. */
   usage: { rx: number; tx: number; since: number } | null;
+  /** The address the agent last connected from, or ''. A visitor is given at most its first half. */
+  addr: string;
 }
 
 /** How much of the allowance some traffic uses up, under the plan's counting rule. */
@@ -74,6 +78,10 @@ export interface Sample {
   procs: number;
   tcp: number;
   udp: number;
+  /** What the disks did in a second: bytes read, bytes written, reads, writes. Left out when the agent reports none. */
+  io?: [number, number, number, number];
+  /** Packets a second, in and out. Left out for an agent from before they were counted. */
+  pk?: [number, number];
   /** Latency to the targets set on the agent, as [name, ms]; -1 means no answer. */
   ping?: [string, number][];
 }
@@ -92,6 +100,15 @@ export interface Point {
   p: number;
   tcp: number;
   udp: number;
+  /** The range inside the period: lowest CPU, least and most memory, fastest moment each way. Older points have none. */
+  cn?: number;
+  mn?: number;
+  mx?: number;
+  rxx?: number;
+  txx?: number;
+  /** Disk rates (bytes read, bytes written, reads, writes) and packet rates (in, out) a second, each as its average then its fastest moment. */
+  io?: number[];
+  pk?: number[];
   /** Latency per target: name, average ms of the answered probes, answered, unanswered. */
   pg?: [string, number, number, number][];
 }
@@ -101,7 +118,7 @@ export interface History {
   points: { t: number; d: Record<string, Point> }[];
 }
 
-export type Range = '1h' | '6h' | '24h' | '7d' | '30d';
+export type Range = '1h' | '6h' | '24h' | '7d' | '30d' | '90d' | '1y';
 
 export class ApiError extends Error {
   readonly status: number;

@@ -347,6 +347,11 @@ async function main() {
     check('sample has network totals and a boot time', s.rxTotal > 0 && s.txTotal > 0 && s.boot > 1_500_000_000 && s.procs > 0, s);
     check('sample is stamped by the hub clock', Math.abs(s.t - Date.now()) < 5000, s.t);
     check(
+      'sample says how fast packets went, and how fast the disks read and wrote where the agent can tell',
+      Array.isArray(s.pk) && s.pk.length === 2 && s.pk.every((v) => Number.isFinite(v) && v >= 0) && (s.io === undefined || (s.io.length === 4 && s.io.every((v) => Number.isFinite(v) && v >= 0))),
+      { pk: s.pk, io: s.io },
+    );
+    check(
       'sample carries the latency of the targets set on the agent',
       s.ping?.length === 2 && s.ping[0][0] === 'panel' && s.ping[0][1] >= 0 && s.ping[0][1] < 3000 && s.ping[1][0] === 'dead' && s.ping[1][1] === -1,
       s.ping,
@@ -356,7 +361,7 @@ async function main() {
     const rows = r.data?.[id] ?? [];
     check(
       'recent readings are kept for new dashboards',
-      rows.length >= 3 && rows.every((row) => row.length === 5 && row.every(Number.isFinite)) && Math.abs(rows.at(-1)[0] - Date.now()) < 5000,
+      rows.length >= 3 && rows.every((row) => row.length === 12 && row.every(Number.isFinite)) && Math.abs(rows.at(-1)[0] - Date.now()) < 5000,
       rows.slice(-2),
     );
     r = await api('GET', '/api/nothing-here');
@@ -469,7 +474,7 @@ async function main() {
     );
 
     console.log('the public page');
-    const PARTS = ['sizes', 'system', 'traffic', 'plan', 'server', 'nodes', 'wall'];
+    const PARTS = ['sizes', 'system', 'traffic', 'plan', 'ip', 'server', 'nodes', 'wall'];
     const anyone = (path) => api('GET', path, undefined, { auth: false });
     // What a visitor is sent: the server from the first message, and a reading.
     const visit = async () => {
@@ -498,6 +503,7 @@ async function main() {
       v.geo?.country === billed.geo.country && v.geo.city === '' && v.geo.manual === false && (v.geo.lat !== billed.geo.lat || v.geo.lon !== billed.geo.lon),
       [v.geo, billed.geo],
     );
+    check('the admin sees the address each agent connects from, and a visitor none of it', /^[0-9a-f:.]{3,45}$/.test(billed.addr) && v.addr === '', [billed.addr, v.addr]);
     let reading = seen.sample;
     check(
       'its readings carry shares and speeds, with memory and disk as parts of a hundred',
@@ -506,7 +512,9 @@ async function main() {
     );
     check('nothing sent to a visitor holds the note on a plan, the agent version or a token', !seen.all.includes('yearly') && !seen.all.includes(billed.host.agent) && !seen.all.includes(token.split('.')[1]), seen.all.slice(0, 300));
     r = await anyone('/api/public/recent');
-    check('a visitor can start the charts from the last few minutes', r.status === 200 && Array.isArray(r.data?.[id]), Object.keys(r.data ?? {}));
+    check('a visitor can start the charts from the last few minutes, without the amount of memory in them', r.status === 200 && Array.isArray(r.data?.[id]) && r.data[id].length > 0 && r.data[id].every((row) => row.length === 12 && row[5] === 0), r.data?.[id]?.[0]);
+    r = await api('GET', '/api/recent');
+    check('the admin has the amount of memory in those rows', r.data?.[id]?.at(-1)?.length === 12 && r.data[id].at(-1)[5] > 1e6, r.data?.[id]?.at(-1));
     check('history and traffic totals are refused until the admin shows them', (await anyone('/api/public/history?range=1h')).status === 403 && (await anyone('/api/public/traffic')).status === 403);
     check("the admin's own data stays behind the session", (await anyone('/api/servers')).status === 401 && (await anyone('/api/history?range=1h')).status === 401 && (await anyone('/api/traffic')).status === 401 && (await anyone('/api/settings')).status === 401);
     r = await api('PUT', '/api/settings', { publicPage: { at: 'everywhere' } });
@@ -519,7 +527,7 @@ async function main() {
     let hungUp = false;
     watching.addEventListener('message', (e) => (hungUp ||= JSON.parse(e.data).type === 'bye'));
     await sleep(500);
-    r = await api('PUT', '/api/settings', { publicPage: { at: 'root', sizes: true, system: true, traffic: true, plan: true, server: true, nodes: true, wall: true } });
+    r = await api('PUT', '/api/settings', { publicPage: { at: 'root', sizes: true, system: true, traffic: true, plan: true, ip: true, server: true, nodes: true, wall: true } });
     check('the admin can put the page at the front and choose what it shows', r.status === 200 && r.data.publicPage.at === 'root' && PARTS.every((k) => r.data.publicPage[k] === true), r.data?.publicPage);
     await sleep(800);
     check('a visitor already watching is told to ask again when what is shown changes', hungUp);
@@ -532,12 +540,24 @@ async function main() {
       v,
     );
     check('and still not the note, the agent version, the city, the spot or when the server was added', v.plan?.note === '' && v.host?.agent === '' && v.geo?.city === '' && (v.geo.lat !== billed.geo.lat || v.geo.lon !== billed.geo.lon) && v.createdAt === 0 && !seen.all.includes('yearly'), v);
+    check('the address, when shown, is its first half and never the whole of it', v.addr !== '' && v.addr.endsWith('*') && v.addr !== billed.addr && !seen.all.includes(billed.addr), [v.addr, billed.addr]);
     reading = seen.sample;
     check('readings then carry amounts and counts', reading.memTotal > 100 && reading.diskTotal > 100 && reading.procs > 0 && reading.rxTotal >= 0 && !('ping' in reading), reading);
     r = await anyone('/api/public/history?range=1h');
     const drawn = new Set((r.data?.points ?? []).flatMap((p) => Object.values(p.d).flatMap((d) => Object.keys(d))));
-    check('stored history is given for the charts, and only what they draw', r.status === 200 && r.data.step === 60 && [...drawn].every((k) => ['c', 'cx', 'm', 'rx', 'tx'].includes(k)), [r.status, [...drawn]]);
+    check('stored history is given for the charts, and only what they draw', r.status === 200 && r.data.step === 60 && [...drawn].every((k) => ['n', 'c', 'cx', 'cn', 'm', 'mn', 'mx', 'rx', 'tx', 'rxx', 'txx', 'io', 'pk'].includes(k)), [r.status, [...drawn]]);
+    r = await anyone('/api/public/recent');
+    check('with sizes shown, the last few minutes carry the amount of memory too', r.data?.[id]?.at(-1)?.length === 12 && r.data[id].at(-1)[5] > 1e6, r.data?.[id]?.at(-1));
     check('an unknown range is refused', (await anyone('/api/public/history?range=forever')).status === 400);
+    // The long ranges are made of hours, of which a panel this young has none or one: what is checked is their shape.
+    const long = [];
+    for (const [name, step] of [['90d', 21600], ['1y', 86400]]) {
+      for (const path of ['/api/history', '/api/public/history']) {
+        const got = path === '/api/history' ? await api('GET', `${path}?range=${name}`) : await anyone(`${path}?range=${name}`);
+        long.push(got.status === 200 && got.data.step === step && Array.isArray(got.data.points) && got.data.points.every((p) => p.t % step === 0 && typeof p.d === 'object'));
+      }
+    }
+    check('a season and a year are given in points of a quarter day and of a day, to the admin and to visitors', long.every(Boolean), long);
     r = await anyone('/api/public/traffic');
     check('traffic totals are given, with what the plan has used', r.status === 200 && 'day' in r.data && 'month' in r.data && 'calendar' in r.data && r.data.cycle?.[id]?.since > 0, r.data);
     r = await api('PUT', '/api/settings', { publicPage: { traffic: false } });
@@ -547,6 +567,115 @@ async function main() {
     r = await api('PUT', '/api/settings', { publicPage: { at: 'off' } });
     r = await anyone('/api/state');
     const off = r.data?.public?.at;
+    console.log('renewals and storage');
+    const refused = [];
+    for (const body of [undefined, {}, { months: 0 }, { months: 1.5 }, { months: '12' }, { months: 121 }]) refused.push((await api('POST', `/api/servers/${id}/renew`, body)).status);
+    check('a renewal has to say for how many months, as a whole number from 1 to 120', refused.every((status) => status === 400), refused);
+    r = await api('PATCH', `/api/servers/${id}`, { plan: { ...billed.plan, renew: 121 } });
+    check('and a plan cannot keep a term longer than that', r.status === 400, r.status);
+    r = await api('PATCH', `/api/servers/${id}`, { plan: { ...billed.plan, expires: '' } });
+    r = await api('POST', `/api/servers/${id}/renew`, { months: 12 });
+    check('a server with no date has nothing to renew', r.status === 400, r.status);
+    r = await api('PATCH', `/api/servers/${id}`, { plan: billed.plan });
+    r = await api('POST', `/api/servers/${id}/renew`, { months: 12 });
+    const renewedTo = r.data?.expires;
+    r = await api('GET', '/api/servers');
+    check('marking it as renewed moves the date on by the months given, keeps them as its term and leaves the rest of the plan alone', renewedTo === '2100-01-31' && r.data.servers[0].plan.expires === '2100-01-31' && r.data.servers[0].plan.renew === 12 && r.data.servers[0].plan.quota === 5e11 && r.data.servers[0].plan.note === 'yearly', r.data?.servers?.[0]?.plan);
+    // The next time it is renewed for a term nobody would put on a list.
+    r = await api('POST', `/api/servers/${id}/renew`, { months: 4 });
+    const odd = (await api('GET', '/api/servers')).data.servers[0].plan;
+    check('the next renewal can be for another time, an odd one too', r.data?.expires === '2100-05-31' && odd.expires === '2100-05-31' && odd.renew === 4, odd);
+    r = await api('PATCH', `/api/servers/${id}`, { plan: odd });
+    check('and a plan with such a term can be saved again', r.status === 200, r.status);
+    r = await api('POST', `/api/servers/${id}/renew`, { months: 12 }, { auth: false });
+    const unsigned = r.status;
+    r = await api('POST', `/api/servers/${id}/renew`, { months: 12 }, { origin: 'https://evil.example' });
+    check('a renewal needs a session and comes from the panel\'s own pages', unsigned === 401 && r.status === 403, [unsigned, r.status]);
+    // In a block of their own: the names used here are plain ones, and some are taken further up.
+    {
+    const wholeLog = async () => {
+      const all = [];
+      for (let page = 1; ; page++) {
+        const got = await api('GET', `/api/audit?page=${page}`);
+        all.push(...(got.data?.entries ?? []));
+        if (!got.data || page >= got.data.pages) return all;
+      }
+    };
+    let logged = await wholeLog();
+    check('a renewal is written in the log', logged.some((e) => e.kind === 'server_renew' && e.detail.includes('2100-01-31 (+12)')) && logged.some((e) => e.kind === 'server_renew' && e.detail.includes('2100-05-31 (+4)')), logged.slice(0, 3));
+    r = await api('GET', '/api/audit');
+    const second = await api('GET', '/api/audit?page=2');
+    const past = await api('GET', '/api/audit?page=9999');
+    const odd = await api('GET', '/api/audit?page=x');
+    check(
+      'the log is handed out twenty entries at a time, the newest first, and a page that is not there is the nearest that is',
+      r.data.page === 1 && r.data.entries.length === Math.min(20, r.data.total) && r.data.pages === Math.max(1, Math.ceil(r.data.total / 20)) && r.data.total === logged.length &&
+        r.data.entries.every((e, i, all) => i === 0 || all[i - 1].id > e.id) &&
+        (r.data.pages < 2 || (second.data.page === 2 && second.data.entries[0].id < r.data.entries.at(-1).id)) &&
+        past.data.page === past.data.pages && odd.data.page === 1,
+      { total: r.data.total, pages: r.data.pages, first: r.data.entries.length, past: past.data.page, odd: odd.data.page },
+    );
+
+    console.log('the order of the servers');
+    const before = (await api('GET', '/api/servers')).data.servers.map((s) => s.id);
+    r = await api('POST', '/api/servers', { name: 'put last' });
+    const extra = r.data?.id;
+    const listed = async () => (await api('GET', '/api/servers')).data.servers.map((s) => s.id);
+    check('a new server comes after the others', (await listed()).join() === [...before, extra].join(), await listed());
+    const refusals = [];
+    for (const body of [undefined, {}, { ids: 'all' }, { ids: [extra, extra] }, { ids: [extra, 'not-an-id'] }, { ids: [7] }]) refusals.push((await api('PUT', '/api/servers/order', body)).status);
+    check('an order is a list of server ids, each once', refusals.every((status) => status === 400), refusals);
+    r = await api('PUT', '/api/servers/order', { ids: [extra, ...before] });
+    check('the admin can put the servers in another order', r.status === 200 && (await listed()).join() === [extra, ...before].join(), await listed());
+    // The public page was turned off above. It is opened for this one look and closed again.
+    await api('PUT', '/api/settings', { publicPage: { at: 'status' } });
+    const shownTo = await new Promise((done) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws/public`, { headers: { Origin: ORIGIN } });
+      const end = (ids) => {
+        done(ids);
+        ws.close();
+      };
+      ws.addEventListener('message', (e) => {
+        const m = JSON.parse(e.data);
+        if (m.type === 'init') end(m.servers.map((x) => x.id));
+      });
+      ws.addEventListener('error', () => end([]));
+      setTimeout(() => end([]), 4000);
+    });
+    await api('PUT', '/api/settings', { publicPage: { at: 'off' } });
+    check('visitors see them in the same order', shownTo.join() === [extra, ...before].join(), shownTo);
+    // A list made before a server was added, or naming one that has gone, still says what it can.
+    r = await api('PUT', '/api/servers/order', { ids: [...before.slice(0, 1), '0123456789ab'] });
+    check('servers an order leaves out keep theirs after it, and ids of no server are passed over', r.status === 200 && (await listed()).join() === [before[0], extra, ...before.slice(1)].join(), await listed());
+    const stays = await listed();
+    const noSession = (await api('PUT', '/api/servers/order', { ids: before }, { auth: false })).status;
+    const elsewhere = (await api('PUT', '/api/servers/order', { ids: before }, { origin: 'https://evil.example' })).status;
+    check('the order is the admin\'s to set, from the panel\'s own pages', noSession === 401 && elsewhere === 403 && (await listed()).join() === stays.join(), [noSession, elsewhere]);
+    logged = await wholeLog();
+    check('putting servers in order is not something for the log', !logged.some((e) => e.kind.includes('order')), logged.slice(0, 2).map((e) => e.kind));
+    await api('DELETE', `/api/servers/${extra}`);
+    await api('PUT', '/api/servers/order', { ids: before });
+    check('and the order is as it was', (await listed()).join() === before.join(), await listed());
+    }
+    r = await api('GET', '/api/storage');
+    check('the panel says how much room its data takes and how long it keeps history', r.status === 200 && r.data.bytes > 0 && r.data.minuteDays === 3 && r.data.hourDays === 400, r.data);
+    check('and says it to the admin only', (await anyone('/api/storage')).status === 401);
+    // A minute row is written as each minute ends, so by now there is at least one with its range.
+    r = await api('GET', '/api/history?range=1h');
+    const ranged = (r.data?.points ?? []).map((p) => p.d[id]).filter((p) => p && 'cn' in p);
+    check(
+      'stored minutes keep the lowest and highest of their readings beside the average',
+      ranged.length > 0 && ranged.every((p) => p.cn <= p.c && p.c <= p.cx && p.mn <= p.m && p.m <= p.mx && p.rxx >= 0 && p.txx >= 0),
+      ranged[0],
+    );
+    // Each rate is stored as its average and then its fastest moment, which is never the smaller of the two.
+    const paired = (rates, count) => Array.isArray(rates) && rates.length === 2 * count && rates.every((v, i) => Number.isFinite(v) && v >= 0 && (i % 2 === 0 || v >= rates[i - 1]));
+    check(
+      'and the rates of packets and disks, each as its average and its fastest moment',
+      ranged.every((p) => paired(p.pk, 2) && (p.io === undefined || paired(p.io, 4))),
+      { pk: ranged[0]?.pk, io: ranged[0]?.io },
+    );
+
     check('turned off, visitors get nothing at all', off === 'off' && (await handshake('/ws/public', { Origin: ORIGIN })) === 403 && (await anyone('/api/public/recent')).status === 403 && (await anyone('/api/public/history?range=1h')).status === 403 && (await anyone('/api/public/traffic')).status === 403, off);
 
     r = await api('GET', '/api/account/sessions');
@@ -579,13 +708,18 @@ async function main() {
     backup.servers[0].name = 'restored box';
     r = await api('POST', '/api/backup', { password: PASSWORD, backup });
     check('a backup can be restored', r.status === 200 && r.data.servers === 1, r.data);
-    // The restore dropped the agent, so any reading from here on comes from its new connection.
-    const back = await dash.waitFor((m) => m.type === 'sample' && m.id === id, 15_000, dash.messages.length);
+    // The restore dropped the agent, so any reading from here on comes from its new connection. An agent that has been
+    // dropped several times in a row waits longer each time before it tries again: seconds as a rule, now and then tens of them.
+    const back = await dash.waitFor((m) => m.type === 'sample' && m.id === id, 45_000, dash.messages.length);
     r = await api('GET', '/api/servers');
     check('after a restore the agent reconnects with its old token', back !== null && r.data.servers[0].name === 'restored box' && r.data.servers[0].online === true && r.data.servers[0].plan?.note === 'yearly', r.data.servers[0]);
 
-    r = await api('GET', '/api/audit');
-    const kinds = new Set(r.data?.entries?.map((e) => e.kind));
+    const kinds = new Set();
+    for (let page = 1, pages = 1; page <= pages; page++) {
+      r = await api('GET', `/api/audit?page=${page}`);
+      pages = r.data?.pages ?? 1;
+      for (const e of r.data?.entries ?? []) kinds.add(e.kind);
+    }
     check('the log records what was done', ['setup', 'server_add', 'server_update', 'settings', 'totp', 'backup_export', 'backup_import'].every((k) => kinds.has(k)), [...kinds]);
 
     if (LONG) {

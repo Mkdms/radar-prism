@@ -8,9 +8,10 @@
  *
  * Always, once it is on: each server's name and category, whether it is
  * online, its country, the name of its system, and its live shares and
- * speeds. Never, whatever is switched on: addresses, tokens, the agent's
- * version, the note on a plan, the city or a place set by hand, and anything
- * of the panel's settings.
+ * speeds. Never, whatever is switched on: a whole address, tokens, the
+ * agent's version, the note on a plan and how long it is rented for, the city
+ * or a place set by hand, and anything of the panel's settings. An address is
+ * shown only if the admin asks for it, and then only its first half.
  */
 import type { Plan } from './billing.ts';
 import { COUNTRY_POINTS } from './country-points.ts';
@@ -29,6 +30,8 @@ export interface PublicPage {
   traffic: boolean;
   /** What each server is rented on: its allowance, what is used and left of it, and when it is due. */
   plan: boolean;
+  /** The first half of the address each server connects from. */
+  ip: boolean;
   /** A page for each server, with its history. */
   server: boolean;
   /** The map of where the servers are. */
@@ -37,8 +40,8 @@ export interface PublicPage {
   wall: boolean;
 }
 
-const SHOWN = ['sizes', 'system', 'traffic', 'plan', 'server', 'nodes', 'wall'] as const;
-export const PUBLIC_OFF: PublicPage = { at: 'off', sizes: false, system: false, traffic: false, plan: false, server: false, nodes: false, wall: false };
+const SHOWN = ['sizes', 'system', 'traffic', 'plan', 'ip', 'server', 'nodes', 'wall'] as const;
+export const PUBLIC_OFF: PublicPage = { at: 'off', sizes: false, system: false, traffic: false, plan: false, ip: false, server: false, nodes: false, wall: false };
 
 /**
  * The setting as it is kept. Before the page could be the front page and
@@ -72,6 +75,20 @@ export function mergePublic(current: PublicPage, patch: unknown): PublicPage {
 
 const share = (used: number, total: number): number => (total > 0 ? Math.round((used / total) * 1000) / 10 : 0);
 
+/**
+ * An address with its second half left out: enough to tell which network a
+ * server is on, not enough to reach it. "203.0.113.45" is "203.0.*.*", and
+ * "2001:db8:12:34::1" is "2001:db8:*".
+ */
+export function maskAddress(address: string): string {
+  if (address.includes(':')) {
+    const groups = address.split(':').filter(Boolean).slice(0, 2);
+    return groups.length === 2 ? groups.join(':') + ':*' : '';
+  }
+  const parts = address.split('.');
+  return parts.length === 4 ? `${parts[0]}.${parts[1]}.*.*` : '';
+}
+
 /** A server as the list keeps it, with what the admin's own pages are given. */
 export interface Listed {
   id: string;
@@ -83,6 +100,8 @@ export interface Listed {
   geo: Geo | null;
   plan: Plan | null;
   usage: { rx: number; tx: number; since: number } | null;
+  /** The address the agent last connected from, or ''. */
+  addr: string;
 }
 
 /**
@@ -115,8 +134,9 @@ export function serverForVisitors(s: Listed, p: PublicPage): unknown {
         }
       : null,
     geo: s.geo?.country && point ? { lat: point[0], lon: point[1], country: s.geo.country, city: '', manual: false } : null,
-    plan: p.plan && s.plan ? { cycleDay: s.plan.cycleDay, quota: s.plan.quota, mode: s.plan.mode, expires: s.plan.expires, note: '' } : null,
+    plan: p.plan && s.plan ? { cycleDay: s.plan.cycleDay, quota: s.plan.quota, mode: s.plan.mode, expires: s.plan.expires, renew: 0, note: '' } : null,
     usage: p.plan ? s.usage : null,
+    addr: p.ip ? maskAddress(s.addr) : '',
   };
 }
 
@@ -145,14 +165,31 @@ export function sampleForVisitors(s: Sample, p: PublicPage): Sample {
     procs: p.system ? s.procs : 0,
     tcp: p.system ? s.tcp : 0,
     udp: p.system ? s.udp : 0,
+    // Speeds, like those of the network above.
+    ...(s.io ? { io: s.io } : {}),
+    ...(s.pk ? { pk: s.pk } : {}),
   };
 }
 
 /**
  * A stored minute or hour of one server, for the charts on its public page:
- * processor, memory and what it moved. Memory follows the same rule as a
+ * processor, memory, what it moved and how fast its disks and packets went,
+ * each with its range where one was kept. Memory follows the same rule as a
  * reading: an amount, or a share of the memory the server has now.
  */
 export function pointForVisitors(point: Point, memTotal: number, p: PublicPage): unknown {
-  return { c: point.c, cx: point.cx, m: p.sizes ? point.m : share(point.m, memTotal), rx: point.rx, tx: point.tx };
+  const memory = (bytes: number): number => (p.sizes ? bytes : share(bytes, memTotal));
+  return {
+    n: point.n,
+    c: point.c,
+    cx: point.cx,
+    ...(point.cn === undefined ? {} : { cn: point.cn }),
+    m: memory(point.m),
+    ...(point.mn === undefined || point.mx === undefined ? {} : { mn: memory(point.mn), mx: memory(point.mx) }),
+    rx: point.rx,
+    tx: point.tx,
+    ...(point.rxx === undefined || point.txx === undefined ? {} : { rxx: point.rxx, txx: point.txx }),
+    ...(point.io ? { io: point.io } : {}),
+    ...(point.pk ? { pk: point.pk } : {}),
+  };
 }

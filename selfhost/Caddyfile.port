@@ -1,0 +1,7 @@
+# HTTPS on the port named in .env, with the certificate in ./certs.
+# Caddy asks no authority for one: it could not prove the name without port 80 or 443.
+{$PRISM_DOMAIN}:{$PRISM_PORT} {
+	tls /certs/fullchain.pem /certs/privkey.pem
+	encode zstd gzip
+	reverse_proxy panel:8787
+}

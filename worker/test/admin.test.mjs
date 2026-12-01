@@ -1,7 +1,7 @@
 // Unit tests for the pure parts of the admin area: traffic plans, settings and alert channels.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { counted, cycleDayOf, cycleStart, daysUntil, parsePlan, safeZone } from '../src/billing.ts';
+import { counted, cycleDayOf, cycleStart, daysUntil, isTerm, parsePlan, renewedDate, safeZone } from '../src/billing.ts';
 import { WORDING, bytesText, webhookUrl } from '../src/notify.ts';
 import { DEFAULTS, mergeSettings, visible, withDefaults } from '../src/settings.ts';
 
@@ -9,17 +9,41 @@ const at = (iso) => Math.floor(Date.parse(iso) / 1000);
 const iso = (sec) => new Date(sec * 1000).toISOString();
 
 test('parsePlan fills in what is left out and refuses nonsense', () => {
-  assert.deepEqual(parsePlan({}), { cycleDay: 0, quota: 0, mode: 'sum', expires: '', note: '' });
-  assert.deepEqual(parsePlan({ cycleDay: 15, quota: 5e11, mode: 'max', expires: '2027-02-28', note: '  yearly  ' }), {
+  assert.deepEqual(parsePlan({}), { cycleDay: 0, quota: 0, mode: 'sum', expires: '', renew: 0, note: '' });
+  assert.deepEqual(parsePlan({ cycleDay: 15, quota: 5e11, mode: 'max', expires: '2027-02-28', renew: 12, note: '  yearly  ' }), {
     cycleDay: 15,
     quota: 5e11,
     mode: 'max',
     expires: '2027-02-28',
+    renew: 12,
     note: 'yearly',
   });
-  for (const bad of [null, 'x', { cycleDay: 32 }, { cycleDay: 1.5 }, { quota: -1 }, { mode: 'both' }, { expires: '2027-02-30' }, { expires: 'soon' }]) {
+  for (const bad of [null, 'x', { cycleDay: 32 }, { cycleDay: 1.5 }, { quota: -1 }, { mode: 'both' }, { expires: '2027-02-30' }, { expires: 'soon' }, { renew: 1.5 }, { renew: '12' }, { renew: -1 }, { renew: 121 }]) {
     assert.equal(parsePlan(bad), null, JSON.stringify(bad));
   }
+});
+
+test('a term is a whole number of months, up to ten years', () => {
+  for (const months of [1, 4, 12, 120]) {
+    assert.equal(isTerm(months), true, String(months));
+    assert.equal(parsePlan({ expires: '2027-02-28', renew: months }).renew, months);
+  }
+  for (const not of [0, -1, 1.5, 121, '12', null, undefined, NaN]) assert.equal(isTerm(not), false, String(not));
+  // No term at all is a plan nobody has renewed through the panel yet.
+  assert.equal(parsePlan({ expires: '2027-02-28', renew: 0 }).renew, 0);
+});
+
+test('a renewal moves the date on by the term, to the same day or the last one of a shorter month', () => {
+  assert.equal(renewedDate('2026-12-05', 4), '2027-04-05');
+  assert.equal(renewedDate('2026-10-31', 4), '2027-02-28');
+  assert.equal(renewedDate('2026-12-05', 1), '2027-01-05');
+  assert.equal(renewedDate('2026-12-05', 12), '2027-12-05');
+  assert.equal(renewedDate('2026-11-30', 3), '2027-02-28');
+  assert.equal(renewedDate('2027-01-31', 1), '2027-02-28');
+  assert.equal(renewedDate('2028-01-31', 1), '2028-02-29');
+  assert.equal(renewedDate('2026-06-15', 36), '2029-06-15');
+  // A server paid for late still counts from the date it was due, not from today.
+  assert.equal(renewedDate('2025-03-10', 6), '2025-09-10');
 });
 
 test('cycleStart finds the last reset day, in the panel time zone', () => {

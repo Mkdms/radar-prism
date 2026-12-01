@@ -10,7 +10,32 @@ export interface Plan {
   mode: 'sum' | 'max' | 'down' | 'up';
   /** Renewal date as YYYY-MM-DD, or '' when there is none. */
   expires: string;
+  /**
+   * How many months the last renewal paid for, which is what the next one is
+   * taken to pay for until it is said otherwise. 0 when none is known. A plan
+   * from before this was kept has none.
+   */
+  renew?: number;
   note: string;
+}
+
+/** The terms a server can be rented on, in months. */
+/** The longest term a renewal can pay for, in months. Servers are rented by the month, the quarter, the year or several, and now and then for an odd number of months. */
+export const RENEW_MAX = 120;
+
+/** Whether this is a number of months a renewal can pay for. */
+export const isTerm = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= RENEW_MAX;
+
+/**
+ * The date a plan is due next once it has been renewed: the same day of the
+ * month, that many months on, or the last day of a month that is too short.
+ */
+export function renewedDate(expires: string, months: number): string {
+  const [y = 0, m = 1, d = 1] = expires.split('-').map(Number);
+  const first = new Date(Date.UTC(y, m - 1 + months, 1));
+  const days = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  const two = (n: number): string => String(n).padStart(2, '0');
+  return `${first.getUTCFullYear()}-${two(first.getUTCMonth() + 1)}-${two(Math.min(d, days))}`;
 }
 
 /**
@@ -19,7 +44,7 @@ export interface Plan {
  */
 export const cycleDayOf = (plan: Plan): number => plan.cycleDay || (plan.quota > 0 ? 1 : 0);
 
-export const NO_PLAN: Plan = { cycleDay: 0, quota: 0, mode: 'sum', expires: '', note: '' };
+export const NO_PLAN: Plan = { cycleDay: 0, quota: 0, mode: 'sum', expires: '', renew: 0, note: '' };
 
 const MODES = new Set(['sum', 'max', 'down', 'up']);
 
@@ -31,11 +56,13 @@ export function parsePlan(v: unknown): Plan | null {
   const quota = m.quota === undefined ? 0 : m.quota;
   const mode = m.mode === undefined ? 'sum' : m.mode;
   const expires = m.expires === undefined ? '' : m.expires;
+  const renew = m.renew === undefined ? 0 : m.renew;
   if (typeof cycleDay !== 'number' || !Number.isInteger(cycleDay) || cycleDay < 0 || cycleDay > 31) return null;
   if (typeof quota !== 'number' || !Number.isFinite(quota) || quota < 0 || quota > 2 ** 53) return null;
   if (typeof mode !== 'string' || !MODES.has(mode)) return null;
   if (typeof expires !== 'string' || (expires !== '' && !isDate(expires))) return null;
-  return { cycleDay, quota: Math.round(quota), mode: mode as Plan['mode'], expires, note: str(m.note, 120).trim() };
+  if (renew !== 0 && !isTerm(renew)) return null;
+  return { cycleDay, quota: Math.round(quota), mode: mode as Plan['mode'], expires, renew, note: str(m.note, 120).trim() };
 }
 
 function isDate(s: string): boolean {

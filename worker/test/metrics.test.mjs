@@ -1,7 +1,7 @@
 // Unit tests for the pure statistics code. Node runs the TypeScript source directly.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { addSample, mergeHours, parseGeo, parseHost, parseSample, toAcc, toPoint, trafficDelta } from '../src/metrics.ts';
+import { addSample, mergeHours, mergeRows, parseGeo, parseHost, parseSample, toAcc, toPoint, trafficDelta } from '../src/metrics.ts';
 import { regionName, serverTitle } from '../src/regions.ts';
 import { clientKey } from '../src/util.ts';
 
@@ -87,28 +87,123 @@ test('trafficDelta handles a reboot and a shrinking counter', () => {
   );
 });
 
-test('a minute summary averages CPU, keeps the peak, sums traffic and takes the last gauges', () => {
+test('a minute summary averages CPU and memory, keeps their range and the fastest moments, and sums traffic', () => {
   let acc;
-  acc = addSample(acc, reading({ cpu: 10, memUsed: 2 * GB, rxTotal: 1000, txTotal: 100 }), { rx: 0, tx: 0 });
-  acc = addSample(acc, reading({ cpu: 50, memUsed: 3 * GB, rxTotal: 5000, txTotal: 400 }), { rx: 4000, tx: 300 });
-  acc = addSample(acc, reading({ cpu: 15, memUsed: 4 * GB, rxTotal: 6000, txTotal: 900 }), { rx: 1000, tx: 500 });
+  acc = addSample(acc, reading({ cpu: 10, memUsed: 2 * GB, rxRate: 300, txRate: 40, rxTotal: 1000, txTotal: 100 }), { rx: 0, tx: 0 });
+  acc = addSample(acc, reading({ cpu: 50, memUsed: 3 * GB, rxRate: 2000, txRate: 150, rxTotal: 5000, txTotal: 400 }), { rx: 4000, tx: 300 });
+  acc = addSample(acc, reading({ cpu: 15, memUsed: 4 * GB, rxRate: 500, txRate: 250, rxTotal: 6000, txTotal: 900 }), { rx: 1000, tx: 500 });
   const p = toPoint(acc);
   assert.equal(p.n, 3);
-  assert.equal(p.c, 25);
-  assert.equal(p.cx, 50);
-  assert.equal(p.m, 4 * GB);
+  assert.deepEqual([p.c, p.cx, p.cn], [25, 50, 10]);
+  assert.deepEqual([p.m, p.mx, p.mn], [3 * GB, 4 * GB, 2 * GB]);
+  assert.deepEqual([p.rxx, p.txx], [2000, 250]);
   assert.deepEqual([p.rx, p.tx], [5000, 800]);
   assert.deepEqual([p.rt, p.tt], [6000, 900]);
   assert.equal('cpuSum' in p, false);
+  assert.equal('memSum' in p, false);
 });
 
-test('a stored minute can be resumed without changing its average', () => {
-  let acc = addSample(undefined, reading({ cpu: 20 }), { rx: 10, tx: 10 });
-  acc = addSample(acc, reading({ cpu: 40 }), { rx: 10, tx: 10 });
-  const resumed = addSample(toAcc(toPoint(acc)), reading({ cpu: 90 }), { rx: 5, tx: 5 });
+test('disk and packet rates are read only from an agent that sends them, and are bounded', () => {
+  assert.equal(reading().io, undefined);
+  assert.equal(reading().pk, undefined);
+  const s = reading({ disk: { read: 4096.4, write: 1e30, readOps: 12.34, writeOps: -5 }, rxPackets: 120.26, txPackets: 'many' });
+  assert.deepEqual(s.io, [4096, Number.MAX_SAFE_INTEGER, 12.3, 0]);
+  assert.deepEqual(s.pk, [120.3, 0]);
+  // Something else under the name is not the disks.
+  for (const odd of [null, 'fast', 7, [1, 2, 3, 4]]) assert.equal(reading({ disk: odd }).io, undefined, JSON.stringify(odd));
+  assert.deepEqual(reading({ disk: {} }).io, [0, 0, 0, 0]);
+});
+
+test('a minute keeps each rate as its average and its fastest moment, over the readings that had it', () => {
+  const disk = (read, write, readOps, writeOps) => ({ read, write, readOps, writeOps });
+  let acc;
+  acc = addSample(acc, reading({ disk: disk(1000, 4000, 10, 40), rxPackets: 100, txPackets: 50 }), { rx: 0, tx: 0 });
+  acc = addSample(acc, reading({ disk: disk(3000, 0, 30, 0), rxPackets: 300, txPackets: 10 }), { rx: 0, tx: 0 });
+  // An agent from before the rates were sent, in the same minute: it has no say in their average.
+  acc = addSample(acc, reading(), { rx: 0, tx: 0 });
+  const p = toPoint(acc);
+  assert.equal(p.n, 3);
+  assert.deepEqual(p.io, [2000, 3000, 2000, 4000, 20, 30, 20, 40]);
+  assert.deepEqual(p.pk, [200, 300, 30, 50]);
+  assert.equal('ioRun' in p, false);
+  assert.equal('pkRun' in p, false);
+  // A server that never sent them has neither.
+  const bare = toPoint(addSample(undefined, reading(), { rx: 0, tx: 0 }));
+  assert.equal('io' in bare, false);
+  assert.equal('pk' in bare, false);
+  // Resumed from what was stored, the fastest moments stand and the averages go on.
+  const resumed = toPoint(addSample(toAcc(toPoint(addSample(undefined, reading({ rxPackets: 100, txPackets: 100 }), { rx: 0, tx: 0 }))), reading({ rxPackets: 400, txPackets: 0 }), { rx: 0, tx: 0 }));
+  assert.deepEqual(resumed.pk, [250, 400, 50, 100]);
+});
+
+test('an hour averages the rates of its minutes and keeps the fastest moment of them all', () => {
+  const minute = (t, more) => ({ t, data: JSON.stringify({ a: { n: 30, c: 20, cx: 20, m: 2 * GB, s: 0, d: 0, l: 0, rx: 0, tx: 0, p: 1, tcp: 0, udp: 0, rt: 0, tt: 0, b: 0, ...more } }) });
+  const [[, hour]] = mergeHours([
+    minute(3600, { io: [1000, 5000, 200, 300, 10, 50, 2, 3], pk: [100, 900, 10, 20] }),
+    minute(3660, { io: [3000, 4000, 400, 800, 30, 40, 4, 8], pk: [300, 400, 30, 90] }),
+    // A minute with neither, as from an older agent: it is left out of their averages.
+    minute(3720, {}),
+  ]);
+  assert.deepEqual(hour.a.io, [2000, 5000, 300, 800, 20, 50, 3, 8]);
+  assert.deepEqual(hour.a.pk, [200, 900, 20, 90]);
+  const [[, without]] = mergeHours([minute(7200, {}), minute(7260, {})]);
+  assert.equal('io' in without.a, false);
+  assert.equal('pk' in without.a, false);
+});
+
+test('hours are summarised into days the way minutes are into hours, read one row at a time', () => {
+  const hour = (t, more) => ({ t, data: JSON.stringify({ a: { n: 1800, c: 20, cx: 30, cn: 10, m: 2 * GB, mn: 1 * GB, mx: 3 * GB, s: 0, d: 5 * GB, l: 1, rx: 3_600_000, tx: 360_000, rxx: 4000, txx: 400, p: 1, tcp: 0, udp: 0, rt: 0, tt: 0, b: 0, ...more } }) });
+  const DAY = 86400;
+  // A generator, as the database hands rows over: nothing here may ask for them all at once.
+  function* rows() {
+    yield hour(10 * DAY, { c: 10, cx: 90, cn: 1, pk: [100, 300, 10, 30] });
+    yield hour(10 * DAY + 3600, { c: 30, cx: 40, cn: 20, m: 4 * GB, mx: 6 * GB, rxx: 9000, pk: [300, 500, 30, 90] });
+    yield hour(10 * DAY + 82800, { n: 900, c: 60, d: 7 * GB });
+    // An hour from before the fastest moments were kept: its average rate stands for it.
+    yield hour(11 * DAY, { rxx: undefined, txx: undefined, rx: 7_200_000 });
+  }
+  const days = mergeRows(rows(), DAY);
+  assert.deepEqual([...days.keys()], [10, 11]);
+  const first = days.get(10).a;
+  assert.equal(first.n, 4500);
+  // Weighed by readings: the hour with half as many counts half as much.
+  assert.equal(first.c, Math.round(((10 * 1800 + 30 * 1800 + 60 * 900) / 4500) * 10) / 10);
+  assert.deepEqual([first.cx, first.cn], [90, 1]);
+  assert.deepEqual([first.mn, first.mx], [1 * GB, 6 * GB]);
+  assert.equal(first.m, Math.round((2 * GB + 4 * GB + 2 * GB) / 3));
+  assert.deepEqual([first.rx, first.tx], [10_800_000, 1_080_000]);
+  assert.deepEqual([first.rxx, first.txx], [9000, 400]);
+  assert.deepEqual(first.pk, [200, 500, 20, 90]);
+  // The day's last word on what is only ever a level: the disk in use.
+  assert.equal(first.d, 7 * GB);
+  assert.deepEqual([days.get(11).a.rxx, days.get(11).a.txx], [2000, 100]);
+  // Quarter days fall where the clock says, not where the rows begin.
+  assert.deepEqual([...mergeRows(rows(), 21600).keys()], [40, 43, 44]);
+});
+
+test('an hour takes the range of its minutes, and a minute from before ranges were kept stands for itself', () => {
+  const minute = (t, more) => ({ t, data: JSON.stringify({ a: { n: 30, c: 20, cx: 20, m: 2 * GB, s: 0, d: 0, l: 0, rx: 6000, tx: 600, p: 1, tcp: 0, udp: 0, rt: 0, tt: 0, b: 0, ...more } }) });
+  const [[, hour]] = mergeHours([
+    minute(3600, { c: 20, cx: 60, cn: 5, m: 2 * GB, mn: 1 * GB, mx: 3 * GB, rxx: 900, txx: 90 }),
+    minute(3660, { c: 40, cx: 45, cn: 30, m: 4 * GB, mn: 3.5 * GB, mx: 5 * GB, rxx: 400, txx: 300 }),
+    // No range was kept for this one: its averages are all that is known of it.
+    minute(3720, { c: 2, cx: 3, m: 0.5 * GB }),
+  ]);
+  const p = hour.a;
+  assert.deepEqual([p.cx, p.cn], [60, 2]);
+  assert.deepEqual([p.mx, p.mn], [5 * GB, 0.5 * GB]);
+  assert.deepEqual([p.rxx, p.txx], [900, 300]);
+  assert.equal(p.m, Math.round((2 * GB + 4 * GB + 0.5 * GB) / 3));
+});
+
+test('a stored minute can be resumed without changing its averages', () => {
+  let acc = addSample(undefined, reading({ cpu: 20, memUsed: 1 * GB }), { rx: 10, tx: 10 });
+  acc = addSample(acc, reading({ cpu: 40, memUsed: 2 * GB }), { rx: 10, tx: 10 });
+  const resumed = addSample(toAcc(toPoint(acc)), reading({ cpu: 90, memUsed: 6 * GB }), { rx: 5, tx: 5 });
   const p = toPoint(resumed);
   assert.equal(p.n, 3);
   assert.equal(p.c, 50);
+  assert.deepEqual([p.m, p.mn, p.mx], [3 * GB, 1 * GB, 6 * GB]);
   assert.equal(p.rx, 25);
 });
 

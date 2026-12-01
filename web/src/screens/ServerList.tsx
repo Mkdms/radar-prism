@@ -35,6 +35,7 @@ export function ServerList({
   total,
   linked = shows('server'),
   describe = describeServer,
+  onReorder,
 }: {
   sections: Section[];
   latest: Record<string, Sample>;
@@ -42,10 +43,16 @@ export function ServerList({
   total?: number;
   linked?: boolean;
   describe?: Describe;
+  /**
+   * Given where the order of the servers is the reader's to set: a section's
+   * servers can then be dragged into another order among themselves, and this
+   * is told the section's ids in their new order.
+   */
+  onReorder?: (ids: string[]) => void;
 }) {
   const view = useView(total ?? count(sections));
   const Shown = view === 'cards' ? ServerCards : ServerTable;
-  const list = (traffic?: Traffic | null) => <Shown sections={sections} latest={latest} now={now} linked={linked} describe={describe} traffic={traffic} />;
+  const list = (traffic?: Traffic | null) => <Shown sections={sections} latest={latest} now={now} linked={linked} describe={describe} traffic={traffic} onReorder={onReorder} />;
   // Traffic comes from two things a visitor may or may not be shown: the totals, and what a plan's cycle has used.
   return shows('traffic') || shows('plan') ? <WithTraffic>{list}</WithTraffic> : list();
 }

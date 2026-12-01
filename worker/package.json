@@ -11,6 +11,7 @@
     "test:unit": "node --test test/*.test.mjs",
     "test:selfhost": "node test/e2e.mjs --selfhost",
     "test:compose": "node test/compose.mjs",
+    "test:port": "node test/compose.mjs --port",
     "test:tunnel": "node test/tunnel.mjs"
   },
   "dependencies": {

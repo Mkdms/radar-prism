@@ -4,9 +4,10 @@ import type uPlot from 'uplot';
 import { netChart } from '../lib/charts.ts';
 import { bytes, bytesText, rate } from '../lib/format.ts';
 import { groupServers } from '../lib/groups.ts';
+import { api } from '../lib/api.ts';
 import { useTraffic } from '../lib/history.ts';
 import { regionName, useT } from '../lib/i18n.ts';
-import { getLatest, getServers, getStatus, getTotalRing, useLive } from '../lib/live.ts';
+import { getLatest, getServers, getStatus, getTotalRing, setServerOrder, useLive } from '../lib/live.ts';
 import { C } from '../lib/theme.ts';
 import { isVisitor, shows } from '../lib/viewer.ts';
 import { Menu } from '../ui/Menu.tsx';
@@ -124,6 +125,22 @@ export function Overview({ onAdd }: { onAdd: () => void }) {
   }
   const hasServers = servers.length > 0;
 
+  /**
+   * The servers of one group have been dragged into another order. A group
+   * holds some of the servers and the order is one list of them all, so the
+   * places the group's servers had in that list are filled again, in the new
+   * order: nothing outside the group moves.
+   */
+  const reorder = (ids: string[]): void => {
+    const all = servers.map((s) => s.id);
+    const group = new Set(ids);
+    let k = 0;
+    const next = all.map((id) => (group.has(id) ? ids[k++]! : id));
+    setServerOrder(next);
+    // Refused, the list goes back to what the panel has.
+    api('PUT', '/api/servers/order', { ids: next }).catch(() => setServerOrder(all));
+  };
+
   return (
     <>
       <section className="border-b border-hair pt-16">
@@ -152,7 +169,15 @@ export function Overview({ onAdd }: { onAdd: () => void }) {
           <div className="rise max-w-[640px]">
             <h1 className="text-[44px] leading-[1.14] font-medium tracking-[-0.02em] sm:text-[56px]">{headline}</h1>
             {lead && <p className="mt-5 text-[18px] leading-7 text-mid">{lead}</p>}
-            {due > 0 && <p className="mt-2 text-[15px] leading-6 text-alert">{t.nDue(due, DUE_SOON)}</p>}
+            {due > 0 &&
+              (isVisitor() ? (
+                <p className="mt-2 text-[15px] leading-6 text-alert">{t.nDue(due, DUE_SOON)}</p>
+              ) : (
+                // For the admin it leads to the list where a renewal is noted.
+                <Link to="/settings?tab=renewals" className="mt-2 block w-fit text-[15px] leading-6 text-alert underline-offset-4 hover:underline">
+                  {t.nDue(due, DUE_SOON)}
+                </Link>
+              ))}
             {hasServers ? (
               shows('wall') && <Link
                 to="/wall"
@@ -224,6 +249,7 @@ export function Overview({ onAdd }: { onAdd: () => void }) {
             sections={shown.map((g) => ({ key: g.key, label: categorised && active === null ? g.label : undefined, servers: g.servers }))}
             latest={latest}
             now={now}
+            onReorder={isVisitor() ? undefined : reorder}
           />
         </section>
       )}

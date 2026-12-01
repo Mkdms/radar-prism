@@ -30,6 +30,10 @@ export const rateText = (n: number): string => {
   return `${f.value} ${f.unit}`;
 };
 
+/** How many of something in a second, kept short: 0.4, 12, 1.2k, 3.4M. */
+export const countText = (n: number): string =>
+  n < 10 ? String(Number(n.toFixed(1))) : n < 1000 ? String(Math.round(n)) : n < 1e6 ? `${Number((n / 1e3).toFixed(1))}k` : `${Number((n / 1e6).toFixed(1))}M`;
+
 export const bytesText = (n: number, decimals?: number): string => {
   const f = bytes(n, decimals);
   return `${f.value} ${f.unit}`;
@@ -109,6 +113,12 @@ export function clock(unixSeconds: number, withSeconds = false): string {
 export function monthDay(unixSeconds: number): string {
   const d = new Date(unixSeconds * 1000);
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** A day as a date with its year, for charts that look back far enough for the year to matter. */
+export function dayText(unixSeconds: number): string {
+  const d = new Date(unixSeconds * 1000);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 export function cx(...parts: (string | false | null | undefined)[]): string {

@@ -2,6 +2,7 @@ import { ChevronRight, Download } from 'lucide-react';
 import { type FormEvent, type ReactNode, useMemo, useState } from 'react';
 import { encode } from 'uqr';
 import { ApiError, api } from '../lib/api.ts';
+import { selfHosted } from '../lib/host.ts';
 import { dict, useT } from '../lib/i18n.ts';
 import { LanguageSelect, ThemeToggle } from '../ui/LanguageSelect.tsx';
 import { IsoScene } from '../ui/IsoScene.tsx';
@@ -126,6 +127,30 @@ export function QrCode({ text }: { text: string }) {
 
 type Enrol = { secret: string; uri: string };
 
+/**
+ * Under the setup key's field: where the key came from, and the one command
+ * that shows it again or makes another. Which command depends on where the
+ * panel runs, and the command is set apart from the words around it, as
+ * something to type.
+ */
+function KeyHint() {
+  const t = useT();
+  const own = selfHosted();
+  const [before, after] = own ? t.setupTokenFind : t.setupTokenLost;
+  return (
+    <>
+      <span className="block">{own ? t.setupTokenHintOwn : t.setupTokenHint}</span>
+      <span className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+        {before}
+        <code className="rounded-md border border-hair bg-raised px-1.5 py-0.5 font-mono text-[12px] leading-5 text-mid">
+          {own ? 'docker compose exec panel setup-key' : 'pnpm cf:deploy --new-setup-key'}
+        </code>
+        {after}
+      </span>
+    </>
+  );
+}
+
 export function Setup({ onDone }: { onDone: () => void }) {
   const [token, setToken] = useState('');
   const [password, setPassword] = useState('');
@@ -244,7 +269,7 @@ export function Setup({ onDone }: { onDone: () => void }) {
           required
           value={token}
           onChange={(e) => setToken(e.target.value.trim())}
-          hint={t.setupTokenHint}
+          hint={<KeyHint />}
         />
         <Field
           label={t.password}

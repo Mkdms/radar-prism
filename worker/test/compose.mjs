@@ -4,14 +4,20 @@
 //
 //   pnpm test:compose               builds the image first
 //   pnpm test:compose --no-build    uses the image radar-prism:test as it is
+//   pnpm test:port                  the same checks on compose.port.yaml and Caddyfile.port
 //
 // Caddy is given the name "localhost", for which it makes a certificate of its
 // own instead of asking Let's Encrypt. That is the one difference from a real
 // server: getting a public certificate cannot be tried on a developer's machine.
+//
+// With --port it is the setup for a server that cannot use ports 80 and 443:
+// HTTPS on another port, with a certificate handed to Caddy. The certificate is
+// one made here for "localhost", where a real server has one from an authority.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { X509Certificate, createHash } from 'node:crypto';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { connect } from 'node:tls';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as OTPAuth from 'otpauth';
@@ -22,6 +28,8 @@ const IMAGE = 'radar-prism:test';
 const PROJECT = 'prism-compose-test';
 const HTTPS = Number(process.env.PRISM_COMPOSE_HTTPS ?? 8443);
 const HTTP = Number(process.env.PRISM_COMPOSE_HTTP ?? 8480);
+/** On a port of its own, with a certificate that is supplied: no port 80, and Caddy listens on the port itself. */
+const OWN_PORT = process.argv.includes('--port') || process.env.PRISM_COMPOSE_PORT === '1';
 const ORIGIN = `https://localhost:${HTTPS}`;
 const PASSWORD = 'correct horse battery staple';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -43,22 +51,38 @@ async function run() {
     execFileSync('docker', ['build', '--tag', IMAGE, root], { env, stdio: ['ignore', 'ignore', 'inherit'] });
   }
   const dir = mkdtempSync(join(tmpdir(), 'radar-prism-compose-'));
-  cpSync(join(root, 'selfhost', 'compose.yaml'), join(dir, 'compose.yaml'));
-  cpSync(join(root, 'selfhost', 'Caddyfile'), join(dir, 'Caddyfile'));
-  writeFileSync(join(dir, '.env'), `PRISM_DOMAIN=localhost\nPRISM_IMAGE=${IMAGE}\n`);
-  // Ports 80 and 443 may be taken on this machine. Nothing else differs from the files as shipped.
-  writeFileSync(
-    join(dir, 'compose.override.yaml'),
-    `services:\n  caddy:\n    ports: !override\n      - "127.0.0.1:${HTTPS}:443"\n      - "127.0.0.1:${HTTP}:80"\n`,
-  );
+  const ca = join(dir, 'caddy-root.crt');
+  if (OWN_PORT) {
+    cpSync(join(root, 'selfhost', 'compose.port.yaml'), join(dir, 'compose.yaml'));
+    cpSync(join(root, 'selfhost', 'Caddyfile.port'), join(dir, 'Caddyfile'));
+    writeFileSync(join(dir, '.env'), `PRISM_DOMAIN=localhost\nPRISM_PORT=${HTTPS}\nPRISM_IMAGE=${IMAGE}\n`);
+    // The files as shipped, answering on this machine only.
+    writeFileSync(
+      join(dir, 'compose.override.yaml'),
+      `services:\n  caddy:\n    ports: !override\n      - "127.0.0.1:${HTTPS}:${HTTPS}"\n      - "127.0.0.1:${HTTPS}:${HTTPS}/udp"\n`,
+    );
+    // A certificate that signs itself, so that trusting it is trusting the server that has it.
+    mkdirSync(join(dir, 'certs'));
+    const subject = ['-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-addext', 'basicConstraints=critical,CA:TRUE'];
+    docker(['run', '--rm', '--volume', `${join(dir, 'certs')}:/certs`, 'alpine/openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', ...subject, '-keyout', '/certs/privkey.pem', '-out', '/certs/fullchain.pem']);
+    cpSync(join(dir, 'certs', 'fullchain.pem'), ca);
+  } else {
+    cpSync(join(root, 'selfhost', 'compose.yaml'), join(dir, 'compose.yaml'));
+    cpSync(join(root, 'selfhost', 'Caddyfile'), join(dir, 'Caddyfile'));
+    writeFileSync(join(dir, '.env'), `PRISM_DOMAIN=localhost\nPRISM_IMAGE=${IMAGE}\n`);
+    // Ports 80 and 443 may be taken on this machine. Nothing else differs from the files as shipped.
+    writeFileSync(
+      join(dir, 'compose.override.yaml'),
+      `services:\n  caddy:\n    ports: !override\n      - "127.0.0.1:${HTTPS}:443"\n      - "127.0.0.1:${HTTP}:80"\n`,
+    );
+  }
   const compose = (...args) => docker(['compose', '--project-name', PROJECT, '--project-directory', dir, ...args]);
   let status = 1;
   try {
     compose('down', '--volumes');
     console.log('starting the panel and Caddy');
     compose('up', '--detach');
-    const ca = join(dir, 'caddy-root.crt');
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 60 && !OWN_PORT; i++) {
       try {
         writeFileSync(ca, compose('exec', 'caddy', 'cat', '/data/caddy/pki/authorities/local/root.crt'));
         break;
@@ -67,7 +91,7 @@ async function run() {
       }
     }
     status =
-      spawnSync(process.execPath, [self], { env: { ...env, NODE_EXTRA_CA_CERTS: ca, PRISM_COMPOSE_DIR: dir }, stdio: 'inherit' }).status ?? 1;
+      spawnSync(process.execPath, [self], { env: { ...env, NODE_EXTRA_CA_CERTS: ca, PRISM_COMPOSE_DIR: dir, PRISM_COMPOSE_PORT: OWN_PORT ? '1' : '' }, stdio: 'inherit' }).status ?? 1;
     if (status) console.log('\n--- panel log ---\n' + compose('logs', '--tail', '40', 'panel'));
   } finally {
     try {
@@ -135,8 +159,22 @@ async function checks(dir) {
     ['zstd', 'gzip', 'br'].includes(asset.headers.get('Content-Encoding')) && asset.headers.get('Cache-Control')?.includes('immutable'),
     [script, asset.headers.get('Content-Encoding'), asset.headers.get('Cache-Control')],
   );
-  const plain = await fetch(`http://localhost:${HTTP}/`, { redirect: 'manual' });
-  check('plain HTTP is sent to HTTPS', plain.status === 308 && plain.headers.get('Location')?.startsWith('https://localhost'), [plain.status, plain.headers.get('Location')]);
+  if (OWN_PORT) {
+    // There is no plain HTTP to send on. What there is to get right is the port browsers are told to find HTTP/3 on.
+    check('HTTP/3 is offered on the same port', page.headers.get('Alt-Svc')?.includes(`h3=":${HTTPS}"`), page.headers.get('Alt-Svc'));
+    const served = await new Promise((done, fail) => {
+      const socket = connect({ host: 'localhost', port: HTTPS, servername: 'localhost' }, () => {
+        done(socket.getPeerX509Certificate().fingerprint256);
+        socket.end();
+      });
+      socket.on('error', fail);
+    });
+    const supplied = new X509Certificate(readFileSync(join(dir, 'certs', 'fullchain.pem'))).fingerprint256;
+    check('the certificate served is the one supplied', served === supplied, [served, supplied]);
+  } else {
+    const plain = await fetch(`http://localhost:${HTTP}/`, { redirect: 'manual' });
+    check('plain HTTP is sent to HTTPS', plain.status === 308 && plain.headers.get('Location')?.startsWith('https://localhost'), [plain.status, plain.headers.get('Location')]);
+  }
 
   console.log('first start');
   const key = compose('exec', 'panel', 'setup-key').trim();
@@ -181,7 +219,7 @@ async function checks(dir) {
   const caddy = compose('ps', '--quiet', 'caddy').trim();
   writeFileSync(join(dir, 'agent'), binary);
   writeFileSync(join(dir, 'token'), token);
-  const agentBox = docker(['create', '--network', `container:${caddy}`, '--env', 'SSL_CERT_FILE=/ca.crt', '--env', 'PRISM_SERVER=https://localhost', 'debian:12-slim', '/agent', '-token-file', '/token', '-interval', '1s']).trim();
+  const agentBox = docker(['create', '--network', `container:${caddy}`, '--env', 'SSL_CERT_FILE=/ca.crt', '--env', `PRISM_SERVER=https://localhost${OWN_PORT ? ':' + HTTPS : ''}`, 'debian:12-slim', '/agent', '-token-file', '/token', '-interval', '1s']).trim();
   let agentLog = '';
   try {
     for (const [from, to] of [['agent', '/agent'], ['token', '/token'], ['caddy-root.crt', '/ca.crt']]) docker(['cp', join(dir, from), `${agentBox}:${to}`]);

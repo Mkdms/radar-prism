@@ -65,6 +65,7 @@ pnpm build && pnpm build:selfhost   # 生成 dist/selfhost/，workerd 直接运�
 pnpm test:selfhost   # 同一套端到端测试，对着 workerd 跑
 pnpm test:compose    # 构建镜像，用 selfhost/ 里的 compose.yaml 和 Caddyfile 起一套，
                      # 经 HTTPS 走完初始化、登录、Agent 接入、重启、备份恢复（需要 Docker）
+pnpm test:port       # 同样的检查，用 compose.port.yaml 和 Caddyfile.port：换一个端口，证书由外面提供
 pnpm test:tunnel     # 用 compose.tunnel.yaml 起一套，经 Cloudflare 的临时隧道走一遍（需要 Docker 和外网）。
                      # 测试期间有一个全新的空面板可以从公网访问，地址是随机的，测完即撤
 ```

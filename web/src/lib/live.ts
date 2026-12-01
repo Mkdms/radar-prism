@@ -17,7 +17,18 @@ export interface Ring {
   tx: number[];
   cpu: number[];
   mem: number[];
+  /** Memory in use as an amount, beside `mem`, its share. 0 where the amount is not known. */
+  used: number[];
+  /**
+   * Disk and packet rates a second, a series each: bytes read, bytes written,
+   * reads, writes, packets in, packets out. 0 where the agent reports none.
+   */
+  more: number[][];
 }
+
+/** Where the two series of each of those charts are among `more`. */
+export const MORE = { diskBytes: 0, diskOps: 2, packets: 4 } as const;
+const MORE_COUNT = 6;
 
 /** How much live history is kept and shown: five minutes. */
 export const LIVE_WINDOW = 300;
@@ -25,7 +36,7 @@ const RING_MAX = 400;
 const TOTAL_TICK = 2000;
 const FRESH_MS = 10_000;
 
-const emptyRing = (): Ring => ({ t: [], rx: [], tx: [], cpu: [], mem: [] });
+const emptyRing = (): Ring => ({ t: [], rx: [], tx: [], cpu: [], mem: [], used: [], more: Array.from({ length: MORE_COUNT }, () => []) });
 
 /** Recent latency of one server: one series per target, in the order the agent lists them. */
 export interface PingRing {
@@ -64,19 +75,46 @@ export const getLatest = (): Record<string, Sample> => latest;
 export const getRing = (id: string): Ring => rings.get(id) ?? emptyRing();
 export const getPingRing = (id: string): PingRing => pings.get(id) ?? NO_PINGS;
 export const getTotalRing = (): Ring => total;
+
+/**
+ * Puts the servers in an order at once, ahead of the panel saying so: the
+ * admin has just dragged one, and the list should not jump back while the
+ * request is on its way. Servers the order does not name stay after the rest.
+ */
+export function setServerOrder(ids: string[]): void {
+  const byId = new Map(servers.map((s) => [s.id, s]));
+  const named = ids.map((id) => byId.get(id)).filter((s): s is Server => s !== undefined);
+  servers = [...named, ...servers.filter((s) => !ids.includes(s.id))];
+  emit();
+}
 /** The hub's clock in ms, so "seconds ago" does not depend on this device's clock. */
 export const hubNow = (): number => Date.now() + skew;
 /** Sets the clock from a time the hub sent. The status page uses it too. */
 export const syncClock = (hubMs: number): void => void (skew = hubMs - Date.now());
 
-function push(ring: Ring, t: number, rx: number, tx: number, cpu: number, mem: number): void {
+/**
+ * Where the stretch the live charts draw begins in a ring: the index of its
+ * first reading inside the window. A ring keeps a little more than is drawn,
+ * and all of it for a server that has stopped reporting.
+ */
+export function liveFrom(times: readonly number[]): number {
+  const start = hubNow() / 1000 - LIVE_WINDOW;
+  let i = times.length;
+  while (i > 0 && times[i - 1]! >= start) i--;
+  return i;
+}
+
+function push(ring: Ring, t: number, rx: number, tx: number, cpu: number, mem: number, used = 0, more: readonly number[] = []): void {
   ring.t.push(t);
   ring.rx.push(rx);
   ring.tx.push(tx);
   ring.cpu.push(cpu);
   ring.mem.push(mem);
+  ring.used.push(used);
+  ring.more.forEach((series, i) => series.push(more[i] ?? 0));
   if (ring.t.length > RING_MAX) {
-    for (const k of ['t', 'rx', 'tx', 'cpu', 'mem'] as const) ring[k].shift();
+    for (const k of ['t', 'rx', 'tx', 'cpu', 'mem', 'used'] as const) ring[k].shift();
+    for (const series of ring.more) series.shift();
   }
 }
 
@@ -128,10 +166,10 @@ async function prefill(): Promise<void> {
   }
   for (const [id, rows] of Object.entries(recent)) {
     const ring = emptyRing();
-    for (const [t = 0, cpu = 0, mem = 0, rx = 0, tx = 0] of rows) push(ring, t / 1000, rx, tx, cpu, mem);
+    for (const [t = 0, cpu = 0, mem = 0, rx = 0, tx = 0, used = 0, ...more] of rows) push(ring, t / 1000, rx, tx, cpu, mem, used, more);
     const lastT = ring.t[ring.t.length - 1] ?? 0;
     const live = rings.get(id);
-    live?.t.forEach((t, i) => t > lastT && push(ring, t, live.rx[i]!, live.tx[i]!, live.cpu[i]!, live.mem[i]!));
+    live?.t.forEach((t, i) => t > lastT && push(ring, t, live.rx[i]!, live.tx[i]!, live.cpu[i]!, live.mem[i]!, live.used[i]!, live.more.map((series) => series[i]!)));
     rings.set(id, ring);
   }
 
@@ -180,7 +218,7 @@ function handle(msg: Message, signedOut: () => void): void {
       latest = { ...latest, [msg.id]: s };
       let ring = rings.get(msg.id);
       if (!ring) rings.set(msg.id, (ring = emptyRing()));
-      push(ring, s.t / 1000, s.rxRate, s.txRate, s.cpu, s.memTotal > 0 ? (s.memUsed / s.memTotal) * 100 : 0);
+      push(ring, s.t / 1000, s.rxRate, s.txRate, s.cpu, s.memTotal > 0 ? (s.memUsed / s.memTotal) * 100 : 0, s.memUsed, [...(s.io ?? [0, 0, 0, 0]), ...(s.pk ?? [0, 0])]);
       if (s.ping?.length) pushPing(msg.id, s.t / 1000, s.ping);
       if (!servers.find((x) => x.id === msg.id)?.online) patchServer(msg.id, { online: true });
       break;

@@ -13,13 +13,14 @@ export interface Shown {
   system: boolean;
   traffic: boolean;
   plan: boolean;
+  ip: boolean;
   server: boolean;
   nodes: boolean;
   wall: boolean;
 }
 
 export type Part = Exclude<keyof Shown, 'at'>;
-export const PARTS: Part[] = ['sizes', 'system', 'traffic', 'plan', 'server', 'nodes', 'wall'];
+export const PARTS: Part[] = ['sizes', 'system', 'traffic', 'plan', 'ip', 'server', 'nodes', 'wall'];
 
 let visitor: Shown | null = null;
 

@@ -7,6 +7,7 @@ import { serverTitle } from '../lib/places.ts';
 import { ALERT_AT, C } from '../lib/theme.ts';
 import { OsIcon } from '../ui/OsIcon.tsx';
 import { SampleLine } from '../ui/SampleLine.tsx';
+import { Grip, useSortable } from '../ui/Sortable.tsx';
 import { Link } from '../ui/controls.tsx';
 import type { Describe, Section } from './ServerList.tsx';
 import { Due, Legend, type MonthUse, Used, monthUse } from './shared.tsx';
@@ -31,6 +32,7 @@ export function ServerCards({
   linked,
   describe,
   traffic,
+  onReorder,
 }: {
   sections: Section[];
   latest: Record<string, Sample>;
@@ -39,12 +41,14 @@ export function ServerCards({
   describe: Describe;
   /** Traffic totals, null while they load. Left out where they are not shown. */
   traffic?: Traffic | null;
+  onReorder?: (ids: string[]) => void;
 }) {
   const t = useT();
-  const card = (s: Server): ReactNode => (
+  const card = (s: Server, gripped = false): ReactNode => (
     <Card
       key={s.id}
       server={s}
+      gripped={gripped}
       sample={s.online ? latest[s.id] : undefined}
       now={now}
       linked={linked}
@@ -58,9 +62,9 @@ export function ServerCards({
         const n = section.servers.length;
         if (section.label === undefined) {
           return (
-            <div key={section.key} className="col-span-full grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {section.servers.map(card)}
-            </div>
+            <Deck key={section.key} servers={section.servers} onReorder={onReorder} className="col-span-full grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {card}
+            </Deck>
           );
         }
         return (
@@ -69,8 +73,49 @@ export function ServerCards({
               <span className="truncate">{section.label}</span>
               <span className="shrink-0 text-[13px] leading-5 font-normal text-low tabular-nums">{t.nServers(n)}</span>
             </h3>
-            <div className={cx('grid grid-cols-1 gap-4', COLS_MD[Math.min(n, 2)], COLS_XL[Math.min(n, 3)])}>{section.servers.map(card)}</div>
+            <Deck servers={section.servers} onReorder={onReorder} className={cx('grid grid-cols-1 gap-4', COLS_MD[Math.min(n, 2)], COLS_XL[Math.min(n, 3)])}>
+              {card}
+            </Deck>
           </section>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * The cards of one group. Where their order is the reader's to set, a card is
+ * picked up by the handle in its corner and put down in another card's place.
+ */
+function Deck({ servers, className, onReorder, children }: { servers: Server[]; className: string; onReorder?: (ids: string[]) => void; children: (server: Server, gripped?: boolean) => ReactNode }) {
+  const t = useT();
+  const sort = useSortable(
+    servers.map((s) => s.id),
+    onReorder ?? (() => {}),
+  );
+  // One card has no other place to go.
+  if (!onReorder || servers.length < 2) return <div className={className}>{servers.map((s) => children(s))}</div>;
+  const byId = new Map(servers.map((s) => [s.id, s]));
+  return (
+    <div className={className}>
+      {sort.order.map((id) => {
+        const server = byId.get(id);
+        if (!server) return null;
+        const held = sort.dragging === id;
+        return (
+          // While it is carried the card is over the others: a soft shadow says so, and nothing else about it changes.
+          <div key={id} ref={sort.item(id)} className={cx('group/card relative rounded-2xl', held && 'z-20 shadow-[0_16px_40px_rgb(0_0_0/0.28)]')}>
+            {children(server, true)}
+            {/* In the card's first line, level with the system's mark and just before it. */}
+            <Grip
+              label={t.reorder}
+              className={cx(
+                'absolute top-4 right-[52px] size-8 sm:top-5 sm:right-14',
+                held ? 'opacity-100' : 'opacity-0 group-hover/card:opacity-100 [@media(hover:none)]:opacity-100',
+              )}
+              {...sort.handle(id)}
+            />
+          </div>
         );
       })}
     </div>
@@ -84,6 +129,7 @@ function Card({
   linked,
   describe,
   use,
+  gripped = false,
 }: {
   server: Server;
   sample: Sample | undefined;
@@ -91,15 +137,17 @@ function Card({
   linked: boolean;
   describe: Describe;
   use?: MonthUse | null;
+  /** The card has a handle laid over its first line, before the system's mark: the name leaves it room. */
+  gripped?: boolean;
 }) {
   const t = useT();
   const state = describe(server, now);
-  const surface = 'block rounded-2xl bg-tile p-5 sm:p-6';
+  const surface = 'block h-full rounded-2xl bg-tile p-5 sm:p-6';
   const body = (
     <>
       <div className="flex items-stretch gap-4">
         <SampleLine stamp={sample?.t} online={!state.alert} className="shrink-0" />
-        <div className="min-w-0 flex-1">
+        <div className={cx('min-w-0 flex-1', gripped && 'pr-8')}>
           <p className="truncate text-[17px] leading-6 font-medium">{serverTitle(server)}</p>
           <p className={cx('mt-0.5 truncate text-[13px] leading-5', state.alert ? 'text-alert' : 'text-low')}>{state.text}</p>
         </div>

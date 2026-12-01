@@ -1,10 +1,11 @@
-import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Database, RefreshCw, Rows3, Search, SlidersHorizontal } from 'lucide-react';
+import { ArrowLeft, ChevronDown, Database, RefreshCw, Rows3, Search, SlidersHorizontal } from 'lucide-react';
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api } from '../lib/api.ts';
 import { ago, cx } from '../lib/format.ts';
 import { type Locale, useLocale, useT } from '../lib/i18n.ts';
 import { Dialog } from '../ui/Dialog.tsx';
 import { Menu } from '../ui/Menu.tsx';
+import { Pager } from '../ui/Pager.tsx';
 import { Button, FormError, Link, Tab } from '../ui/controls.tsx';
 
 /*
@@ -297,21 +298,7 @@ export function Cves() {
                     setPage(1);
                   }}
                 />
-                <Turn label={t.cveFirst} disabled={list.page <= 1} onClick={() => turn(1)}>
-                  <ChevronsLeft size={18} strokeWidth={1.5} />
-                </Turn>
-                <Turn label={t.cvePrevious} disabled={list.page <= 1} onClick={() => turn(list.page - 1)}>
-                  <ChevronLeft size={18} strokeWidth={1.5} />
-                </Turn>
-                <span className="min-w-16 px-1 text-center text-[14px] tabular-nums">
-                  {list.page} <span className="text-low">/ {list.pages}</span>
-                </span>
-                <Turn label={t.cveNext} disabled={list.page >= list.pages} onClick={() => turn(list.page + 1)}>
-                  <ChevronRight size={18} strokeWidth={1.5} />
-                </Turn>
-                <Turn label={t.cveLast} disabled={list.page >= list.pages} onClick={() => turn(list.pages)}>
-                  <ChevronsRight size={18} strokeWidth={1.5} />
-                </Turn>
+                <Pager page={list.page} pages={list.pages} onTurn={turn} />
               </div>
             </nav>
           )}
@@ -328,21 +315,6 @@ export function Cves() {
 }
 
 /** A square button that turns the page. */
-function Turn({ label, disabled, onClick, children }: { label: string; disabled: boolean; onClick: () => void; children: ReactNode }) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      disabled={disabled}
-      onClick={onClick}
-      className="inline-flex size-9 items-center justify-center rounded-[10px] text-mid transition-colors duration-150 ease-stack hover:bg-raised hover:text-hi disabled:pointer-events-none disabled:opacity-40"
-    >
-      {children}
-    </button>
-  );
-}
-
 /** A link that leaves the panel. */
 function Out({ href, children }: { href: string; children: string }) {
   return (

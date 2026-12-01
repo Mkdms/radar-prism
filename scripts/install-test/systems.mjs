@@ -305,10 +305,15 @@ async function runSystem(sys) {
       // with a latency target given by name. The name has to resolve and connect.
       const probe = under('net', `/usr/local/bin/prism-agent -print -ping probe=host.docker.internal:${PORT}`, `-t prism-agent 2>&1 | grep -F '"type":"sample"' | tail -n 1`);
       let ms = -1;
+      let sent = {};
       try {
-        ms = JSON.parse(probe.out.split(/\r?\n/).findLast((l) => l.startsWith('{"type":"sample"'))).ping?.[0]?.ms ?? -1;
+        sent = JSON.parse(probe.out.split(/\r?\n/).findLast((l) => l.startsWith('{"type":"sample"')));
+        ms = sent.ping?.[0]?.ms ?? -1;
       } catch {}
       check('under the same limits, the agent looks up a name and connects to it', ms >= 0, probe.all.slice(-400));
+      // The same reading says what else the limits let the agent see: the disks' counters and the packet counters.
+      const rates = [sent.disk?.read, sent.disk?.write, sent.disk?.readOps, sent.disk?.writeOps, sent.rxPackets, sent.txPackets];
+      check("and it reads the disks' counters and the packet counters", rates.every((v) => typeof v === 'number' && v >= 0), { disk: sent.disk, rxPackets: sent.rxPackets, txPackets: sent.txPackets });
       const byFile = inside(name, 'grep -c host.docker.internal /etc/hosts || true').out.trim() !== '0';
       notes.push(byFile ? 'NOT CHECKED: the name came from /etc/hosts, so no DNS query was made under the limits' : `name lookup under the limits went to the DNS server in resolv.conf (${inside(name, "awk '/^nameserver/{print $2}' /etc/resolv.conf | tr '\\n' ' '").out.trim()})`);
 

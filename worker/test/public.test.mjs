@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { COUNTRY_POINTS } from '../src/country-points.ts';
-import { PUBLIC_OFF, mergePublic, pointForVisitors, publicFrom, sampleForVisitors, serverForVisitors } from '../src/public.ts';
+import { PUBLIC_OFF, maskAddress, mergePublic, pointForVisitors, publicFrom, sampleForVisitors, serverForVisitors } from '../src/public.ts';
 
 const NOTHING = { ...PUBLIC_OFF, at: 'status' };
-const ALL = { at: 'root', sizes: true, system: true, traffic: true, plan: true, server: true, nodes: true, wall: true };
+const ALL = { at: 'root', sizes: true, system: true, traffic: true, plan: true, ip: true, server: true, nodes: true, wall: true };
 
 const server = {
   id: 'abcdef012345',
@@ -14,8 +14,9 @@ const server = {
   online: true,
   host: { agent: '0.2.5', os: 'linux', platform: 'debian 12.8', kernel: '6.1.0-28-amd64', arch: 'amd64', virt: 'kvm', cpu: 'AMD EPYC 7543 32-Core Processor', cores: 4, boot: 1795000000 },
   geo: { lat: 35.69, lon: 139.75, country: 'JP', city: 'Tokyo', manual: true },
-  plan: { cycleDay: 15, quota: 1e12, mode: 'sum', expires: '2027-03-15', note: 'card ending 4242' },
+  plan: { cycleDay: 15, quota: 1e12, mode: 'sum', expires: '2027-03-15', renew: 12, note: 'card ending 4242' },
   usage: { rx: 5e10, tx: 2e10, since: 1795500000 },
+  addr: '203.0.113.45',
 };
 
 const sample = {
@@ -69,7 +70,19 @@ test('with nothing more shown, a visitor gets a name, a state, a country and the
     geo: { lat: COUNTRY_POINTS.JP[0], lon: COUNTRY_POINTS.JP[1], country: 'JP', city: '', manual: false },
     plan: null,
     usage: null,
+    addr: '',
   });
+});
+
+test('an address is shown only if asked for, and then only its first half', () => {
+  assert.equal(maskAddress('203.0.113.45'), '203.0.*.*');
+  assert.equal(maskAddress('2001:db8:12:34::1'), '2001:db8:*');
+  assert.equal(maskAddress('2400:cb00::'), '2400:cb00:*');
+  // Nothing is better than something that is not an address, or an address too short to hide in.
+  for (const odd of ['', 'unknown', '1.2.3', '::1', 'fe80::']) assert.equal(maskAddress(odd), '', odd);
+  assert.equal(serverForVisitors(server, { ...NOTHING, ip: true }).addr, '203.0.*.*');
+  assert.equal(serverForVisitors(server, { ...ALL, ip: false }).addr, '');
+  assert.ok(!JSON.stringify(serverForVisitors(server, ALL)).includes('113.45'));
 });
 
 test('each choice adds its own things and no others', () => {
@@ -84,6 +97,7 @@ test('each choice adds its own things and no others', () => {
   assert.deepEqual(only('plan').usage, server.usage);
   assert.equal(only('plan').host.kernel, '');
   // The pages a visitor may open change nothing about a server in the list.
+  assert.equal(only('plan').plan.renew, 0, 'how long a server is rented for is not for visitors');
   for (const part of ['traffic', 'server', 'nodes', 'wall']) assert.deepEqual(only(part), serverForVisitors(server, NOTHING));
 });
 
@@ -145,10 +159,23 @@ test('a reading gains amounts, totals and counts as each is shown', () => {
   assert.ok(!('ping' in sampleForVisitors(sample, ALL)));
 });
 
+test('disk and packet rates are speeds, and go to visitors as the network ones do', () => {
+  const busy = { ...sample, io: [4096, 8192, 12, 30], pk: [120, 80] };
+  assert.deepEqual(sampleForVisitors(busy, NOTHING).io, [4096, 8192, 12, 30]);
+  assert.deepEqual(sampleForVisitors(busy, NOTHING).pk, [120, 80]);
+  assert.ok(!('io' in sampleForVisitors(sample, ALL)) && !('pk' in sampleForVisitors(sample, ALL)));
+  const point = { n: 30, c: 1, cx: 2, m: 4e9, s: 0, d: 0, l: 0, rx: 0, tx: 0, p: 1, tcp: 0, udp: 0, rt: 0, tt: 0, b: 0, io: [1, 2, 3, 4, 5, 6, 7, 8], pk: [9, 10, 11, 12] };
+  assert.deepEqual(pointForVisitors(point, 8e9, NOTHING), { n: 30, c: 1, cx: 2, m: 50, rx: 0, tx: 0, io: [1, 2, 3, 4, 5, 6, 7, 8], pk: [9, 10, 11, 12] });
+});
+
 test('stored history is cut down to what the charts draw', () => {
   const point = { n: 30, c: 11.2, cx: 40, m: 4e9, s: 1e9, d: 6e10, l: 0.4, rx: 72000, tx: 48000, p: 140, tcp: 30, udp: 4, rt: 9e11, tt: 3e11, b: 1795000000, pg: [['a private target', 12, 30, 0]] };
-  assert.deepEqual(pointForVisitors(point, 8e9, ALL), { c: 11.2, cx: 40, m: 4e9, rx: 72000, tx: 48000 });
-  assert.deepEqual(pointForVisitors(point, 8e9, NOTHING), { c: 11.2, cx: 40, m: 50, rx: 72000, tx: 48000 });
+  assert.deepEqual(pointForVisitors(point, 8e9, ALL), { n: 30, c: 11.2, cx: 40, m: 4e9, rx: 72000, tx: 48000 });
+  assert.deepEqual(pointForVisitors(point, 8e9, NOTHING), { n: 30, c: 11.2, cx: 40, m: 50, rx: 72000, tx: 48000 });
+  // Where the range of the period was kept, it goes along, memory under the same rule as the average.
+  const ranged = { ...point, cn: 3, mn: 2e9, mx: 6e9, rxx: 9000, txx: 4000 };
+  assert.deepEqual(pointForVisitors(ranged, 8e9, ALL), { n: 30, c: 11.2, cx: 40, cn: 3, m: 4e9, mn: 2e9, mx: 6e9, rx: 72000, tx: 48000, rxx: 9000, txx: 4000 });
+  assert.deepEqual(pointForVisitors(ranged, 8e9, NOTHING), { n: 30, c: 11.2, cx: 40, cn: 3, m: 50, mn: 25, mx: 75, rx: 72000, tx: 48000, rxx: 9000, txx: 4000 });
   // The memory a server has is not known while it has never reported since the panel started.
   assert.equal(pointForVisitors(point, 0, NOTHING).m, 0);
 });

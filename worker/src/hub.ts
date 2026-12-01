@@ -10,7 +10,7 @@ import {
   unseal,
   verifyPassword,
 } from './auth.ts';
-import { type Plan, counted, cycleDayOf, cycleStart, daysUntil, parsePlan } from './billing.ts';
+import { type Plan, RENEW_MAX, counted, cycleDayOf, cycleStart, daysUntil, isTerm, parsePlan, renewedDate } from './billing.ts';
 import { serverTitle } from './regions.ts';
 import {
   type Acc,
@@ -22,6 +22,7 @@ import {
   type Totals,
   addSample,
   mergeHours,
+  mergeRows,
   parseGeo,
   parseHost,
   parseSample,
@@ -118,7 +119,16 @@ CREATE INDEX IF NOT EXISTS cves_published ON cves (published DESC, id DESC);
 CREATE INDEX IF NOT EXISTS cves_untold ON cves (published DESC, id DESC) WHERE told & 1 = 0;
 CREATE INDEX IF NOT EXISTS cves_exploited ON cves (exploited) WHERE exploited > 0;
 `,
+  // The address each agent last connected from, for the admin to see which machine is which.
+  `ALTER TABLE servers ADD COLUMN addr TEXT`,
+  // Where each server stands in the list once the admin has put them in an order of their own. Until then, and for a server added since, there is none.
+  `ALTER TABLE servers ADD COLUMN pos INTEGER`,
 ];
+
+/** The servers in the admin's order, and after them those not placed yet, oldest first. */
+const IN_ORDER = 'ORDER BY pos IS NULL, pos, created_at, id';
+/** How many entries of the log one page of it holds. */
+const LOG_PAGE = 20;
 
 type Attachment = { k: 'agent'; id: string } | { k: 'browser'; sid: string; exp: number } | { k: 'public' };
 /** Traffic moved since a cycle began at `since`. */
@@ -137,6 +147,7 @@ interface ServerRow extends Record<string, SqlStorageValue> {
   info: string | null;
   geo: string | null;
   plan: string | null;
+  addr: string | null;
 }
 
 interface AdminRow extends Record<string, SqlStorageValue> {
@@ -151,7 +162,20 @@ const RANGES: Record<string, { table: 'minutes' | 'hours'; step: number; seconds
   '24h': { table: 'minutes', step: 60, seconds: 86400 },
   '7d': { table: 'hours', step: 3600, seconds: 7 * 86400 },
   '30d': { table: 'hours', step: 3600, seconds: 30 * 86400 },
+  // Longer than the hours are worth drawing one by one: they are summarised again, into quarter days and into days.
+  '90d': { table: 'hours', step: 6 * 3600, seconds: 90 * 86400 },
+  '1y': { table: 'hours', step: 86400, seconds: 365 * 86400 },
 };
+
+/**
+ * How long a summary of a long range is kept before it is worked out again:
+ * half an hour for points of a quarter day, an hour for points of a day. The
+ * hours under them change once an hour, and working one out reads every hour
+ * of the range, which on Cloudflare counts against the day's allowance of rows
+ * read. Kept this long, a page left open on the longest range all day reads
+ * about 210,000 rows for it, whoever is looking and however many are.
+ */
+const longAge = (step: number): number => (step >= 86400 ? 3600 : 1800);
 
 const utf8 = new TextEncoder();
 /** Seconds between reports, in the answer to an agent's connection. */
@@ -184,6 +208,13 @@ export class Hub extends DurableObject<Env> {
   /** What visitors were last given of the traffic totals and of each range of history. Anyone may ask, as often as they like. */
   private publicTraffic: { at: number; body: string } | null = null;
   private publicHistory = new Map<string, { at: number; body: string }>();
+  /**
+   * The long ranges, summarised, as the text that is sent: reading a year of
+   * hours is not something to do for every look at a chart. Only the text is
+   * kept. With many servers the points themselves would take several times
+   * the room, and this object has little to spare.
+   */
+  private longHistory = new Map<string, { at: number; body: string }>();
   /** Minutes in a row each gauge has spent over its limit. */
   private over = new Map<string, number>();
   /** Minutes in a row a reported gauge has been back under its limit. */
@@ -259,7 +290,7 @@ export class Hub extends DurableObject<Env> {
     if (path === '/api/notify/test' && method === 'POST') {
       return json({ results: await this.notify(WORDING[this.settings().lang].test, 'test', null) });
     }
-    if (path === '/api/audit' && method === 'GET') return this.auditList();
+    if (path === '/api/audit' && method === 'GET') return this.auditList(url);
     if (path === '/api/backup' && method === 'GET') return this.exportBackup(req);
     if (path === '/api/backup' && method === 'POST') return this.importBackup(req);
     if (path === '/api/account/password' && method === 'POST') return this.changePassword(req, session.sid);
@@ -274,18 +305,24 @@ export class Hub extends DurableObject<Env> {
     }
     if (path === '/api/servers' && method === 'GET') return json({ servers: this.serverList() });
     if (path === '/api/servers' && method === 'POST') return this.createServer(req);
+    if (path === '/api/servers/order' && method === 'PUT') return this.orderServers(req);
     if (path === '/api/history' && method === 'GET') return this.history(url);
     if (path === '/api/recent' && method === 'GET') return json(Object.fromEntries(this.recent));
     if (path === '/api/traffic' && method === 'GET') return this.traffic();
     if (path === '/api/quota' && method === 'GET' && !this.selfHosted) return json(this.quota());
+    if (path === '/api/storage' && method === 'GET') return json(this.storage());
     if (path === '/api/cves' && method === 'GET') return this.cveList(url);
     if (path === '/api/cves/refresh' && method === 'POST') return this.cveRefresh(req);
     const cve = /^\/api\/cves\/(CVE-\d{4}-\d{4,7})$/.exec(path);
     if (cve && method === 'GET') return this.cveDetail(cve[1]!);
 
-    const m = /^\/api\/servers\/([0-9a-f]{12})(\/token)?$/.exec(path);
+    const m = /^\/api\/servers\/([0-9a-f]{12})(\/token|\/renew)?$/.exec(path);
     if (m) {
       const id = m[1]!;
+      if (m[2] === '/renew') {
+        if (method === 'POST') return this.renewServer(id, req);
+        throw new HttpError(404, 'not found');
+      }
       if (!m[2] && method === 'PATCH') return this.updateServer(id, req);
       if (!m[2] && method === 'DELETE') return this.deleteServer(id, req);
       if (m[2] && method === 'POST') return this.rotateToken(id, req);
@@ -490,7 +527,7 @@ export class Hub extends DurableObject<Env> {
 
   private serverList(): unknown[] {
     return this.sql
-      .exec<ServerRow>('SELECT id, name, grp, created_at, last_seen, info, geo, plan FROM servers ORDER BY created_at, id')
+      .exec<ServerRow>(`SELECT id, name, grp, created_at, last_seen, info, geo, plan, addr FROM servers ${IN_ORDER}`)
       .toArray()
       .map((r) => ({
         id: r.id,
@@ -503,7 +540,59 @@ export class Hub extends DurableObject<Env> {
         geo: r.geo ? (JSON.parse(r.geo) as Geo) : null,
         plan: r.plan ? (JSON.parse(r.plan) as Plan) : null,
         usage: r.plan ? (this.usage().get(r.id) ?? null) : null,
+        addr: r.addr ?? '',
       }));
+  }
+
+  /**
+   * The order the admin puts the servers in. It is given as their ids, each
+   * once; a server the list leaves out keeps its place after those it names,
+   * so a list made before a server was added does not lose it. The order is a
+   * matter of looks and says nothing about the servers: it is not written in
+   * the log.
+   */
+  private async orderServers(req: Request): Promise<Response> {
+    const { ids } = await readJson(req, 65536);
+    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !/^[0-9a-f]{12}$/.test(id)) || new Set(ids).size !== ids.length) {
+      throw new HttpError(400, 'ids must be a list of server ids, each once');
+    }
+    const now = this.sql.exec<{ id: string; pos: number | null }>(`SELECT id, pos FROM servers ${IN_ORDER}`).toArray();
+    const known = new Set(now.map((r) => r.id));
+    const named = (ids as string[]).filter((id) => known.has(id));
+    const next = [...named, ...now.map((r) => r.id).filter((id) => !named.includes(id))];
+    const had = new Map(now.map((r) => [r.id, r.pos]));
+    // Only the rows whose place changed are written.
+    next.forEach((id, i) => {
+      if (had.get(id) !== i) this.sql.exec('UPDATE servers SET pos = ? WHERE id = ?', i, id);
+    });
+    this.broadcast({ type: 'servers', servers: this.serverList() });
+    return json({ ok: true });
+  }
+
+  /**
+   * The admin has paid for another term, and says for how many months: the
+   * date the server is due moves on by that. The term is kept with the plan,
+   * as the one to offer the next time. The warnings are kept per date, so the
+   * new date gets its own when its time comes.
+   */
+  private async renewServer(id: string, req: Request): Promise<Response> {
+    const { months } = await readJson(req);
+    if (!isTerm(months)) throw new HttpError(400, `months must be a whole number from 1 to ${RENEW_MAX}`);
+    const row = this.sql.exec<ServerRow>('SELECT name, plan FROM servers WHERE id = ?', id).toArray()[0];
+    if (!row) throw new HttpError(404, 'no such server');
+    const plan = row.plan ? (JSON.parse(row.plan) as Plan) : null;
+    if (!plan?.expires) throw new HttpError(400, 'this server has no date it is due on');
+    plan.expires = renewedDate(plan.expires, months);
+    plan.renew = months;
+    this.sql.exec('UPDATE servers SET plan = ? WHERE id = ?', JSON.stringify(plan), id);
+    this.log('server_renew', `${row.name} ${plan.expires} (+${months})`, req);
+    this.broadcast({ type: 'servers', servers: this.serverList() });
+    return json({ ok: true, expires: plan.expires });
+  }
+
+  /** How much room the panel's data takes, and how long each kind of history is kept. */
+  private storage(): unknown {
+    return { bytes: this.sql.databaseSize, minuteDays: MINUTES_KEPT / 86400, hourDays: HOURS_KEPT / 86400 };
   }
 
   private async newToken(id: string): Promise<{ token: string; hash: string }> {
@@ -627,12 +716,18 @@ export class Hub extends DurableObject<Env> {
     const id = m[1]!;
     const hash = await sha256hex(m[2]!);
     const row = this.sql
-      .exec<ServerRow>('SELECT name, token_hash, last_rx, last_tx, last_boot, geo FROM servers WHERE id = ?', id)
+      .exec<ServerRow>('SELECT name, token_hash, last_rx, last_tx, last_boot, geo, addr FROM servers WHERE id = ?', id)
       .toArray()[0];
     if (!row || !safeEqual(utf8.encode(hash), utf8.encode(row.token_hash))) throw new HttpError(401, 'unauthorized');
 
     // Note where the agent connects from, unless the admin has placed this server by hand.
     let moved = false;
+    // And the address itself: the agent does not report one, so this is the one the panel sees it come from.
+    const from = (req.headers.get('CF-Connecting-IP') ?? '').toLowerCase();
+    if (/^[0-9a-f:.]{3,45}$/.test(from) && from !== row.addr) {
+      this.sql.exec('UPDATE servers SET addr = ? WHERE id = ?', from, id);
+      moved = true;
+    }
     try {
       const seen = parseGeo(JSON.parse(req.headers.get(GEO_HEADER) ?? 'null'), false);
       const stored = row.geo ? (JSON.parse(row.geo) as Geo) : null;
@@ -804,7 +899,10 @@ export class Hub extends DurableObject<Env> {
   private remember(id: string, s: Sample): void {
     let ring = this.recent.get(id);
     if (!ring) this.recent.set(id, (ring = []));
-    ring.push([s.t, s.cpu, s.memTotal > 0 ? Math.round((s.memUsed / s.memTotal) * 1000) / 10 : 0, s.rxRate, s.txRate]);
+    const row = [s.t, s.cpu, s.memTotal > 0 ? Math.round((s.memUsed / s.memTotal) * 1000) / 10 : 0, s.rxRate, s.txRate, s.memUsed];
+    // Then the disk and packet rates, where the agent reports either. One it does not report is 0.
+    if (s.io || s.pk) row.push(...(s.io ?? [0, 0, 0, 0]), ...(s.pk ?? [0, 0]));
+    ring.push(row);
     while (ring.length > RECENT_MAX || (ring.length > 0 && ring[0]![0]! < s.t - RECENT_SECONDS * 1000)) ring.shift();
   }
 
@@ -860,9 +958,28 @@ export class Hub extends DurableObject<Env> {
     this.sql.exec('DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - 500');
   }
 
+  /**
+   * A range longer than a month, as points of a quarter day or a day made
+   * from the hours. The hours are read one at a time and folded as they come.
+   */
+  private long(name: string, range: { step: number; seconds: number }): string {
+    const now = nowSec();
+    const kept = this.longHistory.get(name);
+    if (kept && now - kept.at < longAge(range.step)) return kept.body;
+    // From the start of a period, so that the first point is a whole one.
+    const from = Math.floor((now - range.seconds) / range.step) * range.step;
+    const rows = this.sql.exec<DataRow>('SELECT t, data FROM hours WHERE t >= ? ORDER BY t', from);
+    const points = [...mergeRows(rows, range.step)].map(([period, d]) => ({ t: period * range.step, d }));
+    const body = JSON.stringify({ step: range.step, points });
+    this.longHistory.set(name, { at: now, body });
+    return body;
+  }
+
   private history(url: URL): Response {
-    const range = RANGES[url.searchParams.get('range') ?? '1h'];
+    const name = url.searchParams.get('range') ?? '1h';
+    const range = RANGES[name];
     if (!range) throw new HttpError(400, 'range must be one of ' + Object.keys(RANGES).join(', '));
+    if (range.step > 3600) return new Response(this.long(name, range), { headers: JSON_HEADERS });
     const rows = this.sql
       .exec<DataRow>(`SELECT t, data FROM ${range.table} WHERE t >= ? ORDER BY t`, nowSec() - range.seconds)
       .toArray();
@@ -1453,9 +1570,14 @@ export class Hub extends DurableObject<Env> {
     this.sql.exec('INSERT INTO audit (at, kind, detail, who) VALUES (?, ?, ?, ?)', nowSec(), kind, detail.slice(0, 200), req ? clientKey(req) : '');
   }
 
-  private auditList(): Response {
-    const rows = this.sql.exec('SELECT id, at, kind, detail, who FROM audit ORDER BY id DESC LIMIT 200').toArray();
-    return json({ entries: rows });
+  /** The log a page at a time, the newest first. A page past the end is the last one. */
+  private auditList(url: URL): Response {
+    const total = this.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM audit').one().n;
+    const pages = Math.max(1, Math.ceil(total / LOG_PAGE));
+    const asked = Number(url.searchParams.get('page') ?? 1);
+    const page = Number.isInteger(asked) ? Math.min(Math.max(asked, 1), pages) : 1;
+    const rows = this.sql.exec('SELECT id, at, kind, detail, who FROM audit ORDER BY id DESC LIMIT ? OFFSET ?', LOG_PAGE, (page - 1) * LOG_PAGE).toArray();
+    return json({ entries: rows, total, page, pages });
   }
 
   // ----------------------------------------------------------------- backup
@@ -1468,7 +1590,7 @@ export class Hub extends DurableObject<Env> {
   private async exportBackup(req: Request): Promise<Response> {
     const s = this.settings();
     const telegram = s.telegram ? { chat: s.telegram.chat, token: await unseal(s.telegram.token, this.env.APP_SECRET) } : null;
-    const servers = this.sql.exec('SELECT id, name, grp, token_hash, created_at, info, geo, plan FROM servers ORDER BY created_at, id').toArray();
+    const servers = this.sql.exec(`SELECT id, name, grp, token_hash, created_at, info, geo, plan FROM servers ${IN_ORDER}`).toArray();
     this.log('backup_export', `${servers.length} servers`, req);
     return json({ format: 'radar-prism-backup', version: 1, exportedAt: nowSec(), settings: { ...s, telegram }, servers }, 200, {
       'Content-Disposition': 'attachment; filename="radar-prism-backup.json"',
@@ -1523,9 +1645,10 @@ export class Hub extends DurableObject<Env> {
 
     this.ctx.storage.transactionSync(() => {
       this.sql.exec('DELETE FROM servers');
-      for (const r of rows) {
-        this.sql.exec('INSERT INTO servers (id, name, grp, token_hash, created_at, info, geo, plan) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', ...r);
-      }
+      // A backup lists the servers in the order they were shown in, and that order is put back with them.
+      rows.forEach((r, i) => {
+        this.sql.exec('INSERT INTO servers (id, name, grp, token_hash, created_at, info, geo, plan, pos) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', ...r, i);
+      });
       this.sql.exec('DELETE FROM alerts');
     });
     this.alertKeys = null;
@@ -1550,7 +1673,7 @@ export class Hub extends DurableObject<Env> {
   private publicList(): unknown[] {
     const shown = this.settings().publicPage;
     return this.sql
-      .exec<ServerRow>('SELECT id, name, grp, last_seen, info, geo, plan FROM servers ORDER BY created_at, id')
+      .exec<ServerRow>(`SELECT id, name, grp, last_seen, info, geo, plan, addr FROM servers ${IN_ORDER}`)
       .toArray()
       .map((r) =>
         serverForVisitors(
@@ -1564,6 +1687,7 @@ export class Hub extends DurableObject<Env> {
             geo: r.geo ? (JSON.parse(r.geo) as Geo) : null,
             plan: r.plan ? (JSON.parse(r.plan) as Plan) : null,
             usage: r.plan ? (this.usage().get(r.id) ?? null) : null,
+            addr: r.addr ?? '',
           },
           shown,
         ),
@@ -1593,7 +1717,12 @@ export class Hub extends DurableObject<Env> {
     const shown = this.settings().publicPage;
     if (shown.at === 'off') throw new HttpError(403, 'the public page is off');
     const now = nowSec();
-    if (what === 'recent') return json(Object.fromEntries(this.recent));
+    if (what === 'recent') {
+      // The sixth figure of a row is the memory in use as an amount, which is a size.
+      if (shown.sizes) return json(Object.fromEntries(this.recent));
+      const sizeless = (row: number[]): number[] => (row.length > 6 ? [...row.slice(0, 5), 0, ...row.slice(6)] : row.slice(0, 5));
+      return json(Object.fromEntries([...this.recent].map(([id, rows]) => [id, rows.map(sizeless)])));
+    }
 
     if (what === 'history') {
       if (!shown.server) throw new HttpError(403, 'not shown');
@@ -1601,19 +1730,24 @@ export class Hub extends DurableObject<Env> {
       const range = RANGES[name];
       if (!range) throw new HttpError(400, 'range must be one of ' + Object.keys(RANGES).join(', '));
       const kept = this.publicHistory.get(name);
-      if (kept && now - kept.at < (range.table === 'minutes' ? 55 : 600)) return new Response(kept.body, { headers: JSON_HEADERS });
+      // A visitor cannot make the panel work a range out more often than the admin can: the cut-down copy lasts as long as what it is cut from.
+      if (kept && now - kept.at < (range.table === 'minutes' ? 55 : range.step > 3600 ? longAge(range.step) : 600)) return new Response(kept.body, { headers: JSON_HEADERS });
       // Only the servers there are now: one that was deleted has no page to draw its past on.
       const listed = new Set(this.sql.exec<{ id: string }>('SELECT id FROM servers').toArray().map((r) => r.id));
-      const points = this.sql
-        .exec<DataRow>(`SELECT t, data FROM ${range.table} WHERE t >= ? ORDER BY t`, now - range.seconds)
-        .toArray()
-        .map((row) => {
-          const d: Record<string, unknown> = {};
-          for (const [id, point] of Object.entries(JSON.parse(row.data) as Record<string, Point>)) {
-            if (listed.has(id)) d[id] = pointForVisitors(point, this.latest.get(id)?.memTotal ?? 0, shown);
-          }
-          return { t: row.t, d };
-        });
+      const cut = (t: number, all: Record<string, Point>): { t: number; d: Record<string, unknown> } => {
+        const d: Record<string, unknown> = {};
+        for (const [id, point] of Object.entries(all)) {
+          if (listed.has(id)) d[id] = pointForVisitors(point, this.latest.get(id)?.memTotal ?? 0, shown);
+        }
+        return { t, d };
+      };
+      const points =
+        range.step > 3600
+          ? (JSON.parse(this.long(name, range)) as { points: { t: number; d: Record<string, Point> }[] }).points.map((p) => cut(p.t, p.d))
+          : this.sql
+              .exec<DataRow>(`SELECT t, data FROM ${range.table} WHERE t >= ? ORDER BY t`, now - range.seconds)
+              .toArray()
+              .map((row) => cut(row.t, JSON.parse(row.data) as Record<string, Point>));
       const body = JSON.stringify({ step: range.step, points });
       this.publicHistory.set(name, { at: now, body });
       return new Response(body, { headers: JSON_HEADERS });

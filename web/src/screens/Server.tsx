@@ -2,12 +2,12 @@ import { ArrowLeft, KeyRound, Pencil, Trash2 } from 'lucide-react';
 import { type FormEvent, type ReactNode, useCallback, useMemo, useState } from 'react';
 import type uPlot from 'uplot';
 import { ApiError, type Plan, type Range, type Sample, type Server, api, counted } from '../lib/api.ts';
-import { latencyChart, latencyStrokes, netChart, percentChart } from '../lib/charts.ts';
+import { flowChart, latencyChart, latencyStrokes, netChart, percentChart } from '../lib/charts.ts';
 import { LATENCY } from '../lib/features.ts';
-import { bytesText, clock, cx, duration, monthDay, percent, platformName, rate, rateText, virtName } from '../lib/format.ts';
-import { type Series, seriesFor, useHistory, useTraffic } from '../lib/history.ts';
+import { bytesText, clock, countText, cx, dayText, duration, monthDay, percent, platformName, rate, rateText, virtName } from '../lib/format.ts';
+import { type Series, type Spread, seriesFor, spreadOf, useHistory, useTraffic } from '../lib/history.ts';
 import { type Dict, dict, regionName, useT } from '../lib/i18n.ts';
-import { getLatest, getPingRing, getRing, getServers, getStatus, useLive } from '../lib/live.ts';
+import { MORE, getLatest, getPingRing, getRing, getServers, getStatus, liveFrom, useLive } from '../lib/live.ts';
 import { groupLabel, sameGroup } from '../lib/groups.ts';
 import { findRegion, placeLabel, serverTitle } from '../lib/places.ts';
 import { navigate } from '../lib/router.ts';
@@ -22,7 +22,7 @@ import { WorldMap } from '../ui/WorldMap.tsx';
 import { Button, FormError, Link, Tab } from '../ui/controls.tsx';
 import { CODE, ServerFields, TokenReveal } from './AddServer.tsx';
 import { PlanSection, draftOf, planOf } from './PlanFields.tsx';
-import { Legend, daysUntil, describeServer, mapNodes, useTick } from './shared.tsx';
+import { Legend, RenewDialog, daysUntil, describeServer, mapNodes, renewTerm, useTick } from './shared.tsx';
 
 const ICON = { size: 18, strokeWidth: 1.5 } as const;
 
@@ -34,6 +34,8 @@ const views = (t: Dict): { key: View; label: string }[] => [
   { key: '24h', label: t.hours(24) },
   { key: '7d', label: t.days(7) },
   { key: '30d', label: t.days(30) },
+  { key: '90d', label: t.days(90) },
+  { key: '1y', label: t.years(1) },
 ];
 
 const NET_LIVE = netChart({ live: true });
@@ -41,6 +43,10 @@ const NET_STORED = netChart();
 const SHARE_LIVE = percentChart({ live: true });
 const SHARE_STORED = percentChart();
 const CPU_STORED = percentChart({ peak: true });
+const FLOW_BYTES_LIVE = flowChart({ live: true, unit: 'bytes' });
+const FLOW_BYTES_STORED = flowChart({ unit: 'bytes' });
+const FLOW_COUNT_LIVE = flowChart({ live: true, unit: 'count' });
+const FLOW_COUNT_STORED = flowChart({ unit: 'count' });
 
 export function ServerScreen({ id }: { id: string }) {
   const server = useLive(() => getServers().find((s) => s.id === id));
@@ -57,11 +63,16 @@ export function ServerScreen({ id }: { id: string }) {
   const trafficShown = shows('traffic');
   const traffic = useTraffic(trafficShown || shows('plan'));
   const memTotal = sample?.memTotal ?? 0;
+  // Memory comes as amounts for the admin, and for a visitor only where the admin shows sizes.
+  const sized = shows('sizes');
   const series = useMemo(
-    () => (view !== 'live' && stored ? seriesFor(stored, id, view, memTotal) : null),
-    [view, stored, id, memTotal],
+    () => (view !== 'live' && stored ? seriesFor(stored, id, view, memTotal, sized) : null),
+    [view, stored, id, memTotal, sized],
   );
   const totals = (pair: [number, number] | undefined) => (traffic ? { rxBytes: pair?.[0] ?? 0, txBytes: pair?.[1] ?? 0 } : null);
+  // The disks' and the packets' charts are for servers that report them: an agent recent enough, and for the disks a machine that has its own.
+  const disks = Boolean(sample?.io) || Boolean(series?.stats.more[MORE.diskBytes]);
+  const packets = Boolean(sample?.pk) || Boolean(series?.stats.more[MORE.packets]);
 
   if (!server) {
     return (
@@ -165,7 +176,10 @@ export function ServerScreen({ id }: { id: string }) {
 
       <section className="mt-16">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-4">
-          <h2 className="text-[20px] leading-7 font-medium">{t.bandwidth}</h2>
+          <div className="flex flex-wrap items-baseline gap-x-4">
+            <h2 className="text-[20px] leading-7 font-medium">{t.bandwidth}</h2>
+            <p className="text-[13px] leading-5 text-low">{t.networkCaption}</p>
+          </div>
           <div className="-mx-3 flex flex-wrap gap-1 sm:mx-0" role="tablist" aria-label={t.timeRange}>
             {views(t).map((v) => (
               <Tab key={v.key} selected={view === v.key} onClick={() => setView(v.key)}>
@@ -177,10 +191,23 @@ export function ServerScreen({ id }: { id: string }) {
         <NetPanel id={id} series={series} live={view === 'live'} />
       </section>
 
+      {packets && (
+        <section className="mt-12">
+          <FlowPanel wide title={t.packets} caption={t.networkCaption} names={[t.down, t.up]} pair={MORE.packets} unit="count" text={(v) => t.packetRate(countText(v))} id={id} series={series} live={view === 'live'} />
+        </section>
+      )}
+
       <section className="mt-12 grid gap-x-12 gap-y-12 lg:grid-cols-2">
         <SharePanel title="CPU" id={id} field="cpu" series={series} live={view === 'live'} />
-        <SharePanel title={t.memory} id={id} field="mem" series={series} live={view === 'live'} />
+        <SharePanel title={t.memory} id={id} field="mem" series={series} live={view === 'live'} total={sized ? memTotal : 0} />
       </section>
+
+      {disks && (
+        <section className="mt-12 grid gap-x-12 gap-y-12 lg:grid-cols-2">
+          <FlowPanel title={t.diskIo} names={[t.diskRead, t.diskWrite]} pair={MORE.diskBytes} unit="bytes" text={rateText} id={id} series={series} live={view === 'live'} />
+          <FlowPanel title={t.diskOps} names={[t.diskRead, t.diskWrite]} pair={MORE.diskOps} unit="count" text={(v) => t.opsRate(countText(v))} id={id} series={series} live={view === 'live'} />
+        </section>
+      )}
 
       {LATENCY && <LatencyPanel id={id} series={series} live={view === 'live'} sample={live} />}
 
@@ -225,7 +252,7 @@ export function ServerScreen({ id }: { id: string }) {
               )}
             </tbody>
           </table>
-          <PlanSummary plan={server.plan} cycle={cycle} now={now} />
+          <PlanSummary id={id} title={serverTitle(server)} plan={server.plan} cycle={cycle} now={now} />
         </div>
         )}
         <div>
@@ -273,7 +300,52 @@ function Figure({ label, share, rate: bytesPerSecond, caption }: { label: string
   );
 }
 
-const stamp = (t: number, span: number): string => (span > 2 * 86400 ? `${monthDay(t)} ${clock(t)}` : clock(t, span <= 600));
+// A point of the longest range is a whole day, which has a date and no time of day.
+const stamp = (t: number, span: number): string => (span > 100 * 86400 ? dayText(t) : span > 2 * 86400 ? `${monthDay(t)} ${clock(t)}` : clock(t, span <= 600));
+
+/**
+ * A chart says its figures in one place. Under the pointer they are those of
+ * that moment; otherwise they are the spread of the stretch the chart draws,
+ * which for the live view is the last few minutes and moves with it.
+ */
+function Spreads({ items, mark }: { items: [label: string, value: string, more?: string][]; mark?: string }) {
+  return (
+    <>
+      {items.map(([label, value, more], i) => (
+        <span key={label} className="whitespace-nowrap">
+          {mark && i === 0 && <Mark color={mark} />}
+          <span className="text-low">{label}</span>
+          <span className="ml-2">{value}</span>
+          {more && <span className="ml-2 text-low">{more}</span>}
+        </span>
+      ))}
+    </>
+  );
+}
+
+/** The dot that stands for a chart's line, where the line has no name to put in a legend. */
+function Mark({ color }: { color: string }) {
+  return <span className="mr-2 inline-block size-2 rounded-full align-[1px]" style={{ background: color }} aria-hidden="true" />;
+}
+
+/**
+ * One direction of a two-way chart: its mark and name, then its rate at the
+ * moment under the pointer, or else its fastest moment and its average. The
+ * slowest is next to nothing on any server and says nothing.
+ */
+function Way({ color, name, hover, moment, spread, text }: { color: string; name: string; hover: boolean; moment: number | null | undefined; spread: Spread | null; text: (v: number) => string }) {
+  const t = useT();
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-4">
+      <Legend color={color}>{name}</Legend>
+      {hover ? (
+        <span className="text-hi">{moment != null ? text(moment) : '—'}</span>
+      ) : (
+        spread && <Spreads items={[[t.statMax, text(spread.max)], [t.statAvg, text(spread.avg)]]} />
+      )}
+    </span>
+  );
+}
 
 function NetPanel({ id, series, live }: { id: string; series: Series | null; live: boolean }) {
   const [hover, setHover] = useState<number | null>(null);
@@ -287,17 +359,21 @@ function NetPanel({ id, series, live }: { id: string; series: Series | null; liv
     [series],
   );
 
-  const t = live ? getRing(id).t : (series?.t ?? []);
-  const rx = live ? getRing(id).rx : (series?.rx ?? []);
-  const tx = live ? getRing(id).tx : (series?.tx ?? []);
+  const ring = getRing(id);
+  const t = live ? ring.t : (series?.t ?? []);
+  const rx = live ? ring.rx : (series?.rx ?? []);
+  const tx = live ? ring.tx : (series?.tx ?? []);
   const at = hover !== null && t[hover] !== undefined ? hover : null;
   const span = t.length ? t[t.length - 1]! - t[0]! : 0;
+  const shown = live ? liveFrom(ring.t) : 0;
+  const down = live ? spreadOf(ring.rx.slice(shown)) : (series?.stats.rx ?? null);
+  const up = live ? spreadOf(ring.tx.slice(shown)) : (series?.stats.tx ?? null);
 
   return (
     <div>
-      <p className="flex h-6 items-center gap-6 text-[13px] text-mid tabular-nums">
-        <Legend color={C.accent}>{labels.down}{at !== null && rx[at] != null && ` ${rateText(rx[at]!)}`}</Legend>
-        <Legend color={C.up}>{labels.up}{at !== null && tx[at] != null && ` ${rateText(tx[at]!)}`}</Legend>
+      <p className="mb-2 flex min-h-6 flex-wrap items-center gap-x-8 gap-y-1 text-[13px] leading-5 text-mid tabular-nums">
+        <Way color={C.accent} name={labels.down} hover={at !== null} moment={at !== null ? rx[at] : null} spread={down} text={rateText} />
+        <Way color={C.up} name={labels.up} hover={at !== null} moment={at !== null ? tx[at] : null} spread={up} text={rateText} />
         {at !== null && <span className="text-low">{stamp(t[at]!, span)}</span>}
       </p>
       <ChartFrame className="h-[340px]" empty={!live && !series}>
@@ -307,9 +383,99 @@ function NetPanel({ id, series, live }: { id: string; series: Series | null; liv
   );
 }
 
-function SharePanel({ title, id, field, series, live }: { title: string; id: string; field: 'cpu' | 'mem'; series: Series | null; live: boolean }) {
+/**
+ * Two rates that go together, one above the line and one below it: what the
+ * disks read and wrote, or the packets in and out. `pair` is where the two
+ * are kept among the extra series of a ring and of stored history. `wide`
+ * is for one that runs the width of the page, under the bandwidth: its figures
+ * then sit on one line, as the bandwidth's do.
+ */
+function FlowPanel({
+  title,
+  names,
+  pair,
+  unit,
+  text,
+  id,
+  series,
+  live,
+  wide = false,
+  caption,
+}: {
+  title: string;
+  /** A few words beside the title on what is counted. */
+  caption?: string;
+  names: [string, string];
+  pair: number;
+  unit: 'bytes' | 'count';
+  text: (v: number) => string;
+  id: string;
+  series: Series | null;
+  live: boolean;
+  wide?: boolean;
+}) {
   const [hover, setHover] = useState<number | null>(null);
-  const peakText = useT().peak;
+  const source = useCallback((): uPlot.AlignedData => {
+    const ring = getRing(id);
+    return [ring.t, ring.more[pair]!, ring.more[pair + 1]!.map((v) => -v)];
+  }, [id, pair]);
+  const data = useMemo<uPlot.AlignedData | undefined>(
+    () => (series ? [series.t, series.more[pair]!, series.more[pair + 1]!.map((v) => (v === null ? null : -v))] : undefined),
+    [series, pair],
+  );
+  const build = unit === 'bytes' ? (live ? FLOW_BYTES_LIVE : FLOW_BYTES_STORED) : live ? FLOW_COUNT_LIVE : FLOW_COUNT_STORED;
+
+  const ring = getRing(id);
+  const t = live ? ring.t : (series?.t ?? []);
+  const first = live ? ring.more[pair]! : (series?.more[pair] ?? []);
+  const second = live ? ring.more[pair + 1]! : (series?.more[pair + 1] ?? []);
+  const at = hover !== null && t[hover] !== undefined ? hover : null;
+  const span = t.length ? t[t.length - 1]! - t[0]! : 0;
+  const shown = live ? liveFrom(ring.t) : 0;
+  const spreads = [0, 1].map((i) => (live ? spreadOf(ring.more[pair + i]!.slice(shown)) : (series?.stats.more[pair + i] ?? null)));
+
+  const ways = (
+    <>
+      <Way color={C.accent} name={names[0]} hover={at !== null} moment={at !== null ? first[at] : null} spread={spreads[0]!} text={text} />
+      <Way color={C.up} name={names[1]} hover={at !== null} moment={at !== null ? second[at] : null} spread={spreads[1]!} text={text} />
+    </>
+  );
+
+  return (
+    <div>
+      {wide ? (
+        <>
+          <div className="mb-1 flex flex-wrap items-baseline gap-x-4">
+            <h2 className="text-[20px] leading-7 font-medium">{title}</h2>
+            {caption && <p className="text-[13px] leading-5 text-low">{caption}</p>}
+          </div>
+          <p className="mb-2 flex min-h-6 flex-wrap items-center gap-x-8 gap-y-1 text-[13px] leading-5 text-mid tabular-nums">
+            {ways}
+            {at !== null && <span className="text-low">{stamp(t[at]!, span)}</span>}
+          </p>
+        </>
+      ) : (
+        // Half the page wide, it reads as the processor's and the memory's charts beside it do: the title, and its figures on the same line.
+        <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+          <h2 className="text-[20px] leading-7 font-medium">{title}</h2>
+          <p className="flex min-h-5 flex-wrap items-baseline justify-end gap-x-6 text-[13px] leading-5 text-mid tabular-nums">
+            {ways}
+            {at !== null && <span className="text-low">{stamp(t[at]!, span)}</span>}
+          </p>
+        </div>
+      )}
+      <ChartFrame className={wide ? 'h-[200px]' : 'h-[220px]'} empty={!live && !series}>
+        <Plot build={build} live={live ? source : undefined} data={data} onHover={setHover} className="size-full" />
+      </ChartFrame>
+    </div>
+  );
+}
+
+/** `total` is the memory the server has, as an amount, when the amounts are known: the chart then says them beside the shares. */
+function SharePanel({ title, id, field, series, live, total = 0 }: { title: string; id: string; field: 'cpu' | 'mem'; series: Series | null; live: boolean; total?: number }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const labels = useT();
+  const peakText = labels.peak;
   const source = useCallback((): uPlot.AlignedData => {
     const ring = getRing(id);
     return [ring.t, ring[field]];
@@ -321,23 +487,38 @@ function SharePanel({ title, id, field, series, live }: { title: string; id: str
   );
   const build: Build = live ? SHARE_LIVE : withPeak ? CPU_STORED : SHARE_STORED;
 
-  const t = live ? getRing(id).t : (series?.t ?? []);
-  const values = live ? getRing(id)[field] : ((field === 'cpu' ? series?.cpu : series?.mem) ?? []);
+  const ring = getRing(id);
+  const t = live ? ring.t : (series?.t ?? []);
+  const values = live ? ring[field] : ((field === 'cpu' ? series?.cpu : series?.mem) ?? []);
   const at = hover !== null && t[hover] !== undefined ? hover : null;
   const span = t.length ? t[t.length - 1]! - t[0]! : 0;
+  const shown = live ? liveFrom(ring.t) : 0;
+
+  // Memory in use as an amount at each moment, where the amounts are known.
+  const amounts = field === 'mem' && total > 0 ? (live ? ring.used : (series?.used ?? [])) : null;
+  const amountAt = at !== null && amounts ? amounts[at] : null;
+  const shares: Spread | null = live ? spreadOf(ring[field].slice(shown)) : ((field === 'cpu' ? series?.stats.cpu : series?.stats.mem) ?? null);
+  const sizes: Spread | null = !amounts ? null : live ? spreadOf(ring.used.slice(shown).filter((v) => v > 0)) : (series?.stats.used ?? null);
+  const figure = (label: string, key: keyof Spread): [string, string, string?] => [label, `${shares![key].toFixed(1)}%`, sizes ? bytesText(sizes[key], 2) : undefined];
 
   return (
     <div>
-      <div className="mb-2 flex items-baseline justify-between">
+      <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
         <h2 className="text-[20px] leading-7 font-medium">{title}</h2>
-        <p className="text-[13px] text-mid tabular-nums">
-          {at !== null && values[at] != null && (
-            <>
-              {values[at]!.toFixed(1)}%
-              {!live && withPeak && series?.peak[at] != null && peakText(series.peak[at]!.toFixed(1))}
-              <span className="ml-4 text-low">{stamp(t[at]!, span)}</span>
-            </>
-          )}
+        <p className="flex min-h-5 flex-wrap items-baseline justify-end gap-x-5 text-[13px] leading-5 text-mid tabular-nums">
+          {at !== null
+            ? values[at] != null && (
+                <>
+                  <span className="text-hi">
+                    <Mark color={C.hi} />
+                    {values[at]!.toFixed(1)}%
+                  </span>
+                  {amountAt ? <span>{`${bytesText(amountAt, 2)} / ${bytesText(total, 2)}`}</span> : null}
+                  {!live && withPeak && series?.peak[at] != null && <span>{peakText(series.peak[at]!.toFixed(1))}</span>}
+                  <span className="text-low">{stamp(t[at]!, span)}</span>
+                </>
+              )
+            : shares && <Spreads mark={C.hi} items={[figure(labels.statMax, 'max'), figure(labels.statMin, 'min'), figure(labels.statAvg, 'avg')]} />}
         </p>
       </div>
       <ChartFrame className="h-[220px]" empty={!live && !series}>
@@ -401,8 +582,9 @@ function LatencyPanel({ id, series, live, sample }: { id: string; series: Series
 }
 
 /** Under the traffic table: how much of the allowance is used, when the server is due, and the note. */
-function PlanSummary({ plan, cycle, now }: { plan: Plan | null; cycle: Server['usage']; now: number }) {
+function PlanSummary({ id, title, plan, cycle, now }: { id: string; title: string; plan: Plan | null; cycle: Server['usage']; now: number }) {
   const t = useT();
+  const [asking, setAsking] = useState(false);
   if (!plan) return null;
   const used = cycle ? counted(plan.mode, cycle.rx, cycle.tx) : 0;
   const share = plan.quota > 0 && cycle ? (used / plan.quota) * 100 : null;
@@ -430,8 +612,24 @@ function PlanSummary({ plan, cycle, now }: { plan: Plan | null; cycle: Server['u
         </div>
       )}
       {days !== null && (
-        <p className={days <= 0 ? 'text-alert' : 'text-mid'}>
-          {days > 0 ? t.expiresIn(days, plan.expires) : days === 0 ? t.expiresToday(plan.expires) : t.expiredAgo(-days, plan.expires)}
+        <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <span className={days <= 0 ? 'text-alert' : 'text-mid'}>
+            {days > 0 ? t.expiresIn(days, plan.expires) : days === 0 ? t.expiresToday(plan.expires) : t.expiredAgo(-days, plan.expires)}
+          </span>
+          {/* Paid for another term: the date moves on by the term chosen when this is pressed, and no date has to be typed. */}
+          {!isVisitor() ? (
+            <>
+              {plan.renew ? <span className="text-low">{renewTerm(plan.renew)}</span> : null}
+              <button
+                type="button"
+                onClick={() => setAsking(true)}
+                className="text-mid underline decoration-hair-2 underline-offset-4 transition-colors duration-150 ease-stack hover:text-hi"
+              >
+                {t.renewDone}
+              </button>
+              <RenewDialog open={asking} onClose={() => setAsking(false)} id={id} title={title} expires={plan.expires} term={plan.renew ?? 0} />
+            </>
+          ) : null}
         </p>
       )}
       {plan.note && <p className="text-low">{plan.note}</p>}
@@ -510,6 +708,8 @@ function SystemList({ server, onUpdate }: { server: Server; onUpdate: () => void
     : h?.cores
       ? [os, [t.processor, t.cores(h.cores)]]
       : [os];
+  // The address the agent connects from. A visitor is given its first half, and only where the admin shows it.
+  if (server.addr) rows.push([t.ipAddress, server.addr]);
   if (!isVisitor()) rows.push(['Agent', agent]);
   return (
     <dl className="text-[15px]">

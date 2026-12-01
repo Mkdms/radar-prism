@@ -4,6 +4,7 @@ import { cx } from '../lib/format.ts';
 import { useT } from '../lib/i18n.ts';
 import { Menu } from '../ui/Menu.tsx';
 import { Field } from '../ui/controls.tsx';
+import { RENEW_TERMS } from './shared.tsx';
 
 const GB = 2 ** 30;
 
@@ -13,6 +14,8 @@ export interface PlanDraft {
   cycleDay: string;
   mode: Plan['mode'];
   expires: string;
+  /** Months a renewal pays for, as the menu holds it: '0' for none. */
+  renew: string;
   note: string;
 }
 
@@ -21,6 +24,7 @@ export const draftOf = (plan: Plan | null | undefined): PlanDraft => ({
   cycleDay: plan?.cycleDay ? String(plan.cycleDay) : '',
   mode: plan?.mode ?? 'sum',
   expires: plan?.expires ?? '',
+  renew: String(plan?.renew ?? 0),
   note: plan?.note ?? '',
 });
 
@@ -29,7 +33,9 @@ export function planOf(draft: PlanDraft): Plan | null {
   const quota = Math.round((Number(draft.quota) || 0) * GB);
   const cycleDay = Math.round(Number(draft.cycleDay)) || 0;
   const note = draft.note.trim();
-  return quota || cycleDay || draft.expires || note ? { cycleDay, quota, mode: draft.mode, expires: draft.expires, note } : null;
+  // A term means nothing without a date to count it from.
+  const renew = draft.expires ? Number(draft.renew) || 0 : 0;
+  return quota || cycleDay || draft.expires || note ? { cycleDay, quota, mode: draft.mode, expires: draft.expires, renew, note } : null;
 }
 
 /**
@@ -67,6 +73,17 @@ export function PlanFields({ draft, onChange, autoFocus = false }: { draft: Plan
         ]}
       />
       <Field label={t.expires} type="date" value={draft.expires} onChange={(e) => set('expires', e.target.value)} />
+      <Menu
+        field
+        label={t.renewTermLabel}
+        value={draft.renew}
+        onChange={(renew) => set('renew', renew)}
+        // The usual terms, and the one this server has if it is none of them: it was typed in at a renewal.
+        choices={[0, ...RENEW_TERMS, ...(RENEW_TERMS.includes(Number(draft.renew)) || !Number(draft.renew) ? [] : [Number(draft.renew)])].map((months) => ({
+          value: String(months),
+          label: months ? t.renewEvery(months) : t.renewNone,
+        }))}
+      />
       <div className="sm:col-span-2">
         <Field label={t.note} maxLength={120} value={draft.note} onChange={(e) => set('note', e.target.value)} />
       </div>

@@ -1,6 +1,6 @@
 {
   "name": "radar-prism",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "private": true,
   "license": "MIT",
   "packageManager": "pnpm@12.11.2",
@@ -17,6 +17,7 @@
     "test": "pnpm build:web && pnpm --filter radar-prism-worker test",
     "test:selfhost": "pnpm --filter radar-prism-worker test:selfhost",
     "test:compose": "pnpm --filter radar-prism-worker test:compose",
+    "test:port": "pnpm --filter radar-prism-worker test:port",
     "test:tunnel": "pnpm --filter radar-prism-worker test:tunnel",
     "test:install": "node scripts/install-test/run.mjs",
     "test:systems": "node scripts/install-test/systems.mjs",

@@ -8,6 +8,7 @@ import { navigate } from '../lib/router.ts';
 import { ALERT_AT } from '../lib/theme.ts';
 import { SampleLine } from '../ui/SampleLine.tsx';
 import { OsIcon } from '../ui/OsIcon.tsx';
+import { Grip, type Handle, useSortable } from '../ui/Sortable.tsx';
 import { Link } from '../ui/controls.tsx';
 import type { Describe, Section } from './ServerList.tsx';
 import { Due, type MonthUse, Used, monthUse } from './shared.tsx';
@@ -24,6 +25,7 @@ export function ServerTable({
   linked,
   describe,
   traffic,
+  onReorder,
 }: {
   sections: Section[];
   latest: Record<string, Sample>;
@@ -32,6 +34,7 @@ export function ServerTable({
   describe: Describe;
   /** Traffic totals, null while they load. Left out where they are not shown. */
   traffic?: Traffic | null;
+  onReorder?: (ids: string[]) => void;
 }) {
   const t = useT();
   const grouped = sections.some((s) => s.label !== undefined);
@@ -79,23 +82,57 @@ export function ServerTable({
                 </th>
               </tr>
             )}
-            {section.servers.map((s, j) => (
-              <Row
-                key={s.id}
-                server={s}
-                sample={s.online ? latest[s.id] : undefined}
-                now={now}
-                linked={linked}
-                describe={describe}
-                use={traffic === undefined ? undefined : monthUse(s, traffic)}
-                inset={grouped}
-                ruled={section.label === undefined || j > 0}
-              />
-            ))}
+            <Rows servers={section.servers} onReorder={onReorder}>
+              {(s, j, grip) => (
+                <Row
+                  key={s.id}
+                  server={s}
+                  sample={s.online ? latest[s.id] : undefined}
+                  now={now}
+                  linked={linked}
+                  describe={describe}
+                  use={traffic === undefined ? undefined : monthUse(s, traffic)}
+                  inset={grouped}
+                  ruled={section.label === undefined || j > 0}
+                  grip={grip}
+                />
+              )}
+            </Rows>
           </Fragment>
         ))}
       </tbody>
     </table>
+  );
+}
+
+/** What a row needs to be one that can be dragged: where to hold on to it, and whether it is being carried. */
+interface RowGrip {
+  ref: (el: HTMLElement | null) => void;
+  held: boolean;
+  label: string;
+  handle: Handle;
+}
+
+/**
+ * The rows of one group. Where their order is the reader's to set, a row is
+ * picked up by the handle beside it and put down in another row's place.
+ */
+function Rows({ servers, onReorder, children }: { servers: Server[]; onReorder?: (ids: string[]) => void; children: (server: Server, index: number, grip?: RowGrip) => ReactNode }) {
+  const t = useT();
+  const sort = useSortable(
+    servers.map((s) => s.id),
+    onReorder ?? (() => {}),
+  );
+  // One row has no other place to go.
+  if (!onReorder || servers.length < 2) return <>{servers.map((s, j) => children(s, j))}</>;
+  const byId = new Map(servers.map((s) => [s.id, s]));
+  return (
+    <>
+      {sort.order.map((id, j) => {
+        const server = byId.get(id);
+        return server ? children(server, j, { ref: sort.item(id), held: sort.dragging === id, label: t.reorder, handle: sort.handle(id) }) : null;
+      })}
+    </>
   );
 }
 
@@ -124,6 +161,7 @@ function Row({
   inset,
   ruled,
   use,
+  grip,
 }: {
   server: Server;
   sample: Sample | undefined;
@@ -135,15 +173,35 @@ function Row({
   inset: boolean;
   /** A hairline above the row. The first row under a band has none: the band is its edge. */
   ruled: boolean;
+  /** Given where the row can be dragged to another place in its group. */
+  grip?: RowGrip;
 }) {
   const state = describe(server, now);
   const to = `/s/${server.id}`;
   return (
     <tr
+      ref={grip?.ref}
       onClick={linked ? () => navigate(to) : undefined}
-      className={cx(ruled && 'border-t border-hair', linked && 'cursor-pointer transition-colors duration-150 ease-stack hover:bg-tile')}
+      className={cx(
+        'group/row',
+        ruled && 'border-t border-hair',
+        linked && 'cursor-pointer transition-colors duration-150 ease-stack hover:bg-tile',
+        // Carried, the row is over the others and has to cover them.
+        grip?.held && 'relative z-20 bg-tile-hi',
+      )}
     >
-      <td className={cx('w-full max-w-0 py-4 pr-2 align-top sm:w-auto sm:max-w-none sm:pr-6', inset && INSET)}>
+      <td className={cx('relative w-full max-w-0 py-4 pr-2 align-top sm:w-auto sm:max-w-none sm:pr-6', inset && INSET)}>
+        {/* In the page's margin, beside the row and level with its middle: nothing in the row gives up room for it. */}
+        {grip && (
+          <Grip
+            label={grip.label}
+            className={cx(
+              'absolute top-1/2 -left-6 size-6 -translate-y-1/2 sm:-left-8 sm:size-8',
+              grip.held ? 'opacity-100' : 'opacity-0 group-hover/row:opacity-100 [@media(hover:none)]:opacity-100',
+            )}
+            {...grip.handle}
+          />
+        )}
         <div className="flex items-stretch gap-4">
           <SampleLine stamp={sample?.t} online={!state.alert} className="shrink-0" />
           {/* On a phone the name needs the room more than the mark does. */}

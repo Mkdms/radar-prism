@@ -1,6 +1,6 @@
 import uPlot from 'uplot';
 import type { Build } from '../ui/Plot.tsx';
-import { clock, monthDay, rate } from './format.ts';
+import { clock, countText, monthDay, rate } from './format.ts';
 import { LIVE_WINDOW, hubNow } from './live.ts';
 import { C, CHART_FONT, CI } from './theme.ts';
 
@@ -27,6 +27,13 @@ const timeAxis = (): uPlot.Axis => ({
     return splits.map((s) => (span > 2 * 86400 ? monthDay(s) : clock(s, span <= 600)));
   },
 });
+
+/**
+ * The room every chart on a server's page gives its value labels. It is the
+ * same for all of them, whatever they count, so that their lines begin at one
+ * edge down the page and charts above one another share their time axis.
+ */
+const AXIS = 84;
 
 const valueAxis = (label: (v: number) => string, size: number): uPlot.Axis => ({
   stroke: C.low,
@@ -59,11 +66,39 @@ const QUIET_SHARE = 0.25;
  * placed by their peaks. A line fixed at the middle leaves half the chart
  * empty whenever one direction carries most of the traffic, which is the usual case.
  */
-const mirrorRange = (min: number | null, max: number | null): uPlot.Range.MinMax => {
-  const down = Math.max(max ?? 0, 2048);
-  const up = Math.max(-(min ?? 0), 2048);
+const mirrorRange = (min: number | null, max: number | null, least = 2048): uPlot.Range.MinMax => {
+  const down = Math.max(max ?? 0, least);
+  const up = Math.max(-(min ?? 0), least);
   return [-Math.max(up, down * QUIET_SHARE) * 1.18, Math.max(down, up * QUIET_SHARE) * 1.18];
 };
+
+const countLabel = (v: number): string => (v === 0 ? '0' : countText(Math.abs(v)));
+
+/**
+ * Two rates that go together, as a mirrored pair on a smaller chart: what the
+ * disks read and wrote, or the packets in and out. The second series is
+ * passed in negated. `unit` says whether they are bytes a second or a count a second.
+ */
+export function flowChart({ live = false, unit }: { live?: boolean; unit: 'bytes' | 'count' }): Build {
+  const bytes = unit === 'bytes';
+  return (width, height) => ({
+    width,
+    height,
+    padding: [12, 28, 0, 0],
+    legend: { show: false },
+    cursor: cursor(),
+    scales: {
+      x: live ? { time: true, range: liveRange } : { time: true },
+      y: { range: (_u, min, max) => mirrorRange(min, max, bytes ? 2048 : 10) },
+    },
+    axes: [timeAxis(), valueAxis(bytes ? rateLabel : countLabel, AXIS)],
+    series: [
+      {},
+      { stroke: C.accent, width: 1.5, fill: C.accentFill, fillTo: 0, paths: curve, points: noPoints },
+      { stroke: C.up, width: 1.5, fill: C.upFill, fillTo: 0, paths: curve, points: noPoints },
+    ],
+  });
+}
 
 /**
  * Bandwidth as a mirrored pair: download rises from the zero line, upload
@@ -83,7 +118,7 @@ export function netChart({ live = false, bare = false, flip = false }: { live?: 
       x: live ? { time: true, range: liveRange } : { time: true },
       y: { range: (_u, min, max) => mirrorRange(min, max) },
     },
-    axes: bare ? [{ show: false }, { show: false }] : [timeAxis(), valueAxis(rateLabel, 84)],
+    axes: bare ? [{ show: false }, { show: false }] : [timeAxis(), valueAxis(rateLabel, AXIS)],
     series: [
       {},
       { stroke: palette.accent, width: 1.5, fill: palette.accentFill, fillTo: 0, paths: curve, points: noPoints },
@@ -104,7 +139,7 @@ export function percentChart({ live = false, peak = false }: { live?: boolean; p
       x: live ? { time: true, range: liveRange } : { time: true },
       y: { range: [0, 100] },
     },
-    axes: [timeAxis(), { ...valueAxis((v) => `${v}%`, 52), splits: () => [0, 25, 50, 75, 100] }],
+    axes: [timeAxis(), { ...valueAxis((v) => `${v}%`, AXIS), splits: () => [0, 25, 50, 75, 100] }],
     series: [
       {},
       { stroke: C.hi, width: 1.5, fill: C.hiFill, fillTo: 0, paths: curve, points: noPoints },
@@ -138,7 +173,7 @@ export function latencyChart(count: number, live = false): Build {
         x: live ? { time: true, range: liveRange } : { time: true },
         y: { range: (_u, _min, max) => [0, Math.max(10, (max ?? 0) * 1.25)] },
       },
-      axes: [timeAxis(), valueAxis((v) => `${Math.round(v)} ms`, 64)],
+      axes: [timeAxis(), valueAxis((v) => `${Math.round(v)} ms`, AXIS)],
       series: [
         {},
         ...latencyStrokes().slice(0, count).map((s) => ({ ...s, width: 1.5, paths: curve, points: noPoints, spanGaps: false })),

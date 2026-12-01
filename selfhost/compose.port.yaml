@@ -1,0 +1,45 @@
+# Radar Prism on a server where ports 80 and 443 cannot be used: the panel,
+# and Caddy in front of it for HTTPS on a port of your choosing, with a
+# certificate you supply. Save this file as compose.yaml and Caddyfile.port as
+# Caddyfile in one directory, put the certificate in ./certs, then:
+#
+#   printf 'PRISM_DOMAIN=prism.example.com\nPRISM_PORT=8443\n' > .env
+#   docker compose up -d
+#   docker compose exec panel setup-key
+#
+# Caddy cannot get a certificate by itself here: Let's Encrypt checks a name
+# through port 80 or 443. ./certs/fullchain.pem and ./certs/privkey.pem must
+# be a certificate for the domain, with its chain, from an authority that
+# browsers and systems trust. After replacing them: docker compose restart caddy
+
+services:
+  panel:
+    image: ${PRISM_IMAGE:-ghcr.io/mkdms/radar-prism:latest}
+    restart: unless-stopped
+    init: true
+    volumes:
+      - data:/data
+    # No published port. The panel speaks plain HTTP and takes the proxy's word
+    # for who is connecting, so it must only be reachable through the proxy.
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - panel
+    environment:
+      PRISM_DOMAIN: ${PRISM_DOMAIN:?put PRISM_DOMAIN=your.domain in the .env file next to this one}
+      PRISM_PORT: ${PRISM_PORT:?put PRISM_PORT=8443, or another port, in the .env file next to this one}
+    ports:
+      - "${PRISM_PORT}:${PRISM_PORT}"
+      - "${PRISM_PORT}:${PRISM_PORT}/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certs:/certs:ro
+      - caddy:/data
+
+volumes:
+  # The panel's database and its two secrets. This is what to back up.
+  data:
+  # Caddy's own state. The certificate is not in it: that is ./certs.
+  caddy:

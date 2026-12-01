@@ -6,6 +6,7 @@
 - [步骤](#步骤)
 - [域名在 Cloudflare 上](#域名在-cloudflare-上)
 - [用 Cloudflare Tunnel](#用-cloudflare-tunnel)
+- [不用 80 和 443 端口](#不用-80-和-443-端口)
 - [两个容器各做什么](#两个容器各做什么)
 - [更新](#更新)
 - [备份和搬家](#备份和搬家)
@@ -21,7 +22,7 @@
 - 一台 Linux 服务器，amd64 或 arm64。最低配置的 VPS 就够（1 核、512 MB 内存、5 GB 硬盘）：面板容器空载时实测占用 17 MB 内存，接入 30 台服务器时约 68 MB，Caddy 另占约 14 MB。
 - 一个域名，A 记录（有 IPv6 的话加 AAAA）指向这台服务器。**必须有域名**：Agent 拒绝通过未加密的连接发送 Token，而证书要靠域名签发。
 - 域名的 DNS 托管在 Cloudflare 的话，有三种接法，见[域名在 Cloudflare 上](#域名在-cloudflare-上)。下面的步骤对应其中的"仅 DNS"（灰色云朵）。
-- 防火墙和云厂商的安全组放行 80 和 443 端口。
+- 防火墙和云厂商的安全组放行 80 和 443 端口。这两个端口用不了的话，见[不用 80 和 443 端口](#不用-80-和-443-端口)。
 - Docker 和 Compose 插件。没装的话：
 
   ```sh
@@ -122,6 +123,69 @@ DNS 托管在 Cloudflare 时有三种接法，都能用，自己选：
 
 这套配置实测过的是：面板经 Cloudflare 的 HTTPS 完成初始化和登录，真实的 Agent 经隧道接入并实时上报，面板记录到的是访问者的真实地址（伪造的请求头不起作用），重启后数据还在。测试用的是 Cloudflare 的临时隧道（不需要账号，地址是随机的 `trycloudflare.com` 子域名）。在后台建隧道、绑定自己域名这几步是照 Cloudflare 的文档写的，没有实际点过。
 
+## 不用 80 和 443 端口
+
+面板本身不挑端口。默认要 80 和 443，只是因为 Caddy 向 Let's Encrypt 申请证书时，对方要从这两个端口之一访问你的域名来验证。这两个端口用不了的时候（服务器所在地对它们有备案之类的要求，或者已经被别的程序占用），有三条路：
+
+| | Cloudflare Tunnel | 换一个端口，自带证书 | 面板放到 Cloudflare 上 |
+|---|---|---|---|
+| 服务器要开的端口 | 不用开 | 自选一个，如 8443 | 没有面板服务器 |
+| 证书 | Cloudflare 提供 | 自己准备，到期自己换 | Cloudflare 提供 |
+| 面板的地址 | `https://你的域名` | `https://你的域名:8443` | `https://你的域名` |
+| 需要 | 域名的 DNS 在 Cloudflare | 一张受信任机构签发的证书 | Cloudflare 账号 |
+| 怎么做 | [用 Cloudflare Tunnel](#用-cloudflare-tunnel) | 见下 | [部署到 Cloudflare](cloudflare.md#步骤) |
+
+被监控的服务器不受这些影响：Agent 只主动向外连接面板，自己不开任何端口。
+
+### 换一个端口，自带证书
+
+用的是 `compose.port.yaml` 和 `Caddyfile.port`：Caddy 监听你指定的端口，证书由你提供，它不再向任何机构申请。以下命令用 root 运行。
+
+1. 准备域名的证书（要带完整的证书链）和私钥。证书机构都支持"DNS 验证"：在域名的 DNS 里加一条 TXT 记录来证明域名是你的，不经过任何端口。常见的做法是用 acme.sh 的 DNS 方式（可以自动续期），或者在云厂商、DNS 服务商的控制台申请后下载。**自签的证书不行**：Agent 和浏览器只认受信任机构签发的证书。
+
+2. 下载两个配置文件，建好放证书的目录：
+
+   ```sh
+   mkdir -p /opt/radar-prism/certs && cd /opt/radar-prism
+   curl -fsSL -o compose.yaml https://raw.githubusercontent.com/Mkdms/radar-prism/main/selfhost/compose.port.yaml
+   curl -fsSL -o Caddyfile https://raw.githubusercontent.com/Mkdms/radar-prism/main/selfhost/Caddyfile.port
+   ```
+
+3. 把证书放进去，文件名是固定的：
+
+   - `certs/fullchain.pem`：证书和证书链
+   - `certs/privkey.pem`：私钥，`chmod 600 certs/privkey.pem`
+
+4. 写上域名和端口（换掉 `prism.example.com` 和 `8443`）：
+
+   ```sh
+   printf 'PRISM_DOMAIN=prism.example.com\nPRISM_PORT=8443\n' > .env
+   ```
+
+5. 在防火墙和云厂商的安全组里放行这个端口的 TCP。UDP 可选，放行后浏览器能用 HTTP/3。
+
+6. 启动，取初始化口令：
+
+   ```sh
+   docker compose up -d
+   docker compose exec panel setup-key
+   ```
+
+7. 打开 `https://你的域名:8443`，输入初始化口令，设置密码和两步验证。
+
+和默认方式不同的地方：
+
+- **地址要写全**。没有 80 端口，输入 `http://` 或者漏掉端口都不会自动跳转。面板里生成的安装命令会自己带上端口，Agent 连的也是这个地址。
+- **证书到期要自己换**。覆盖 `certs` 里的两个文件，然后 `docker compose restart caddy`，Caddy 重启时才会重新读取证书。证书过期后浏览器会报警，Agent 会连不上，面板上的服务器全部显示离线。用 acme.sh 的话，可以让它在续期后把文件装到 `certs` 并执行这条重启命令。
+- 也可以给 Caddy 装上 DNS 服务商的插件，让它自己用 DNS 验证申请和续期证书。这需要自己构建 Caddy 镜像，这里没有提供，也没有测过。
+
+需要知道的限制：
+
+- 这套配置测过的是：用临时生成的 `localhost` 证书在 8443 端口上跑通全部容器检查（`pnpm test:port`），包括真实的 Agent 经这个端口接入。真实域名加真实证书、任何云厂商的实际环境，都没有测过。
+- 域名没有备案时，解析到当地服务器的其他端口上能不能正常访问，取决于云厂商和当地的规定。本项目没有测过，也无法保证。
+- 服务器访问不了 Docker Hub（`caddy`、`cloudflared` 镜像在那里）或 ghcr.io（面板镜像在那里）时，要自己解决镜像的来源。
+- Tunnel 是服务器主动连接 Cloudflare。服务器所在网络到 Cloudflare 的连通情况没有测过。
+
 ## 两个容器各做什么
 
 | 容器 | 镜像 | 做什么 |
@@ -148,7 +212,7 @@ docker compose up -d
 
 数据和密钥都在卷里，不受影响。Agent 有新版本时，面板会在服务器页面提示，到那台服务器上再运行一次安装命令即可。
 
-想固定在某个版本，在 `.env` 里加一行，例如 `PRISM_IMAGE=ghcr.io/mkdms/radar-prism:0.2.6`。
+想固定在某个版本，在 `.env` 里加一行，例如 `PRISM_IMAGE=ghcr.io/mkdms/radar-prism:0.2.7`。
 
 ## 备份和搬家
 
@@ -278,11 +342,12 @@ docker build -t radar-prism .
 
 ## 测过什么，没测过什么
 
-测过（`pnpm test:selfhost`、`pnpm test:compose` 和 `pnpm test:tunnel`，后两个就是按本页的步骤各起一套）：
+测过（`pnpm test:selfhost`、`pnpm test:compose`、`pnpm test:port` 和 `pnpm test:tunnel`，后三个就是按本页的步骤各起一套）：
 
 - 面板的全部端到端检查在 workerd 上跑通，和 Cloudflare 版用的是同一套检查。
 - 用本页的 `compose.yaml` 和 `Caddyfile` 启动，经 Caddy 的 HTTPS 完成初始化、登录、添加服务器；真实的 Agent 经 HTTPS 接入并实时上报。
 - 重启后数据和密钥都在；按上面的命令备份、删卷、恢复后账号和服务器都在。
+- 用 `compose.port.yaml` 和 `Caddyfile.port` 启动，在 8443 端口上用提供给 Caddy 的证书走完同一套检查：Caddy 用的确实是那张证书，HTTP/3 指向同一个端口，Agent 经这个端口接入。
 - 用 `compose.tunnel.yaml` 启动，经 Cloudflare 的临时隧道完成初始化、登录、Agent 接入和重启；Agent 的国家在没有手选的情况下被识别出来。
 - 按来源地址识别国家（IPv4 和 IPv6）、Cloudflare 报告的国家优先、内网地址不查、伪造在前面的地址不起作用。
 - amd64 镜像的完整流程；arm64 镜像在模拟器里能启动并应答。
@@ -291,6 +356,7 @@ docker build -t radar-prism .
 
 - 向 Let's Encrypt 申请真实证书。测试里 Caddy 用的是它给 `localhost` 自签的证书，其余和真实部署一样。
 - 开着 Cloudflare 代理（橙色云朵）时配合自带的 Caddy。
+- 换端口那套配置配合真实域名和证书机构签发的证书（测试里的证书是临时生成的），以及证书到期后更换。
 - 用自己的 Cloudflare 账号和域名建隧道（测的是不需要账号的临时隧道）。
 - 真实的 arm64 服务器。
 - 长时间运行（几周以上）的内存和硬盘增长。测过的最长一次是 40 分钟：30 台服务器每 2 秒上报，面板容器的内存在前 10 分钟升到约 68 MB，之后持平。

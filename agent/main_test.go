@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -119,5 +121,50 @@ func TestPanelInterval(t *testing.T) {
 		if ok != (c.want != 0) || got != c.want {
 			t.Errorf("panelInterval(%q) = %s, %v; want %s", c.header, got, ok, c.want)
 		}
+	}
+}
+
+func TestWholeDisk(t *testing.T) {
+	for name, want := range map[string]bool{
+		"sda": true, "sdb": true, "sdaa": true, "vda": true, "xvda": true, "hda": true,
+		"nvme0n1": true, "nvme1n2": true, "mmcblk0": true,
+		// Partitions.
+		"sda1": false, "vda2": false, "xvda1": false, "nvme0n1p1": false, "mmcblk0p2": false, "mmcblk0boot0": false,
+		// Stacked on disks, or no disk at all.
+		"dm-0": false, "md0": false, "md127": false, "loop0": false, "ram0": false, "zram0": false, "sr0": false, "fd0": false, "nbd0": false,
+		"": false,
+	} {
+		if got := wholeDisk(name); got != want {
+			t.Errorf("wholeDisk(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestPerSecond(t *testing.T) {
+	for _, c := range []struct {
+		before, after uint64
+		dt, want      float64
+	}{
+		{100, 300, 2, 100},
+		{100, 100, 2, 0},
+		// A counter that went backwards, and a reading taken at the same instant, give no rate.
+		{300, 100, 2, 0},
+		{100, 300, 0, 0},
+	} {
+		if got := perSecond(c.before, c.after, c.dt); got != c.want {
+			t.Errorf("perSecond(%d, %d, %v) = %v, want %v", c.before, c.after, c.dt, got, c.want)
+		}
+	}
+}
+
+// What is sent says nothing of disks where there are none to read, and always says the packet rates.
+func TestSampleShape(t *testing.T) {
+	bare, _ := json.Marshal(sampleMsg{Type: "sample"})
+	if s := string(bare); strings.Contains(s, `"disk"`) || !strings.Contains(s, `"rxPackets":0`) || !strings.Contains(s, `"txPackets":0`) {
+		t.Errorf("a sample without disks: %s", s)
+	}
+	with, _ := json.Marshal(sampleMsg{Type: "sample", Disk: &diskRates{Read: 4096, WriteOps: 2.5}})
+	if s := string(with); !strings.Contains(s, `"disk":{"read":4096,"write":0,"readOps":0,"writeOps":2.5}`) {
+		t.Errorf("a sample with disks: %s", s)
 	}
 }

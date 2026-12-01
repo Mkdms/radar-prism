@@ -1,5 +1,5 @@
-import { type ReactNode, useEffect, useState } from 'react';
-import { type Sample, type Server, counted } from '../lib/api.ts';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { ApiError, type Sample, type Server, api, counted } from '../lib/api.ts';
 import { ago, bytesText, percent, platformName, virtName } from '../lib/format.ts';
 import type { Traffic } from '../lib/history.ts';
 import { dict, useT } from '../lib/i18n.ts';
@@ -7,7 +7,9 @@ import { serverTitle } from '../lib/places.ts';
 import { hubNow } from '../lib/live.ts';
 import { ALERT_AT } from '../lib/theme.ts';
 import { shows } from '../lib/viewer.ts';
+import { Dialog } from '../ui/Dialog.tsx';
 import { type MapNode, cellKey } from '../ui/WorldMap.tsx';
+import { Button, FormError, Tab } from '../ui/controls.tsx';
 
 // Small pieces that more than one screen uses.
 
@@ -65,6 +67,118 @@ export function Used({ use, label = true }: { use: MonthUse | null; label?: bool
       {label && <span className="text-low">{use.cycle ? t.cycleNow : t.monthNow} </span>}
       <span>{bytesText(use.used)}</span>
     </span>
+  );
+}
+
+/** A plan's term in words: "every year". */
+export const renewTerm = (months: number): string => dict().renewEvery(months);
+
+/**
+ * The date a plan is due next once it has been renewed: the same day of the
+ * month, that many months on, or the last day of a month that is too short.
+ * The panel works it out the same way (billing.ts), and its answer is the one kept.
+ */
+export function renewedDate(expires: string, months: number): string {
+  const [y = 0, m = 1, d = 1] = expires.split('-').map(Number);
+  const first = new Date(Date.UTC(y, m - 1 + months, 1));
+  const days = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  const two = (n: number): string => String(n).padStart(2, '0');
+  return `${first.getUTCFullYear()}-${two(first.getUTCMonth() + 1)}-${two(Math.min(d, days))}`;
+}
+
+/** The terms servers are mostly rented on, in months. Any other is typed in. */
+export const RENEW_TERMS = [1, 3, 6, 12, 24, 36];
+const RENEW_MAX = 120;
+
+/**
+ * Asks, before a server is marked as paid for, how long it was paid for, and
+ * says what its date will become. The same server is not always renewed for
+ * the same time, so the term is chosen here, starting from the one chosen
+ * last. Nothing changes until the choice is confirmed: a press by mistake
+ * would have to be typed back. The list of servers the panel sends back
+ * carries the new date.
+ */
+export function RenewDialog({ open, onClose, id, title, expires, term }: { open: boolean; onClose: () => void; id: string; title: string; expires: string; term: number }) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  // What was asked about stays what is shown: the new date can arrive from the panel before the answer to the press does.
+  const asked = useRef({ expires, term });
+  if (!open) asked.current = { expires, term };
+  const from = asked.current.expires;
+  // A term from the list, or a number of months typed in, which wins while there is one.
+  const [picked, setPicked] = useState(term);
+  const [typed, setTyped] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    const last = asked.current.term;
+    setError('');
+    setPicked(RENEW_TERMS.includes(last) ? last : 0);
+    setTyped(last && !RENEW_TERMS.includes(last) ? String(last) : '');
+  }, [open]);
+  const months = typed ? Number(typed) : picked;
+  const valid = Number.isInteger(months) && months >= 1 && months <= RENEW_MAX;
+
+  const confirm = (): void => {
+    setBusy(true);
+    setError('');
+    api('POST', `/api/servers/${id}/renew`, { months })
+      .then(onClose, (e: unknown) => setError(e instanceof ApiError ? e.message : t.genericError))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <Dialog open={open} onClose={onClose} title={t.renewTitle(title)}>
+      <p id={id + '-term'} className="text-[13px] leading-5 text-mid">
+        {t.renewHowLong}
+      </p>
+      <div role="radiogroup" aria-labelledby={id + '-term'} className="-mx-1 mt-2 flex flex-wrap gap-1">
+        {RENEW_TERMS.map((m) => {
+          const on = !typed && picked === m;
+          return (
+            <Tab
+              key={m}
+              role="radio"
+              aria-selected={undefined}
+              aria-checked={on}
+              selected={on}
+              onClick={() => {
+                setTyped('');
+                setPicked(m);
+              }}
+            >
+              {t.termLength(m)}
+            </Tab>
+          );
+        })}
+      </div>
+      <label className="mt-2 flex w-fit items-center gap-2 text-[14px] text-mid">
+        {t.renewOther}
+        <input
+          inputMode="numeric"
+          maxLength={3}
+          value={typed}
+          onChange={(e) => setTyped(e.target.value.replace(/\D/g, ''))}
+          className="h-8 w-14 rounded-lg border border-hair bg-raised px-2.5 text-center text-[14px] text-hi tabular-nums transition-[border-color] duration-150 ease-stack hover:border-hair-2 focus:border-accent focus:outline-none"
+        />
+        {t.renewMonths}
+      </label>
+      <dl className="mt-6 grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 border-t border-hair pt-4 text-[15px] leading-6 tabular-nums">
+        <dt className="text-mid">{t.renewFrom}</dt>
+        <dd>{from}</dd>
+        <dt className="text-mid">{t.renewTo}</dt>
+        <dd>{valid ? renewedDate(from, months) : <span className="text-low">—</span>}</dd>
+      </dl>
+      <p className="mt-4 text-[13px] leading-5 text-low">{t.renewUndo}</p>
+      <FormError>{error}</FormError>
+      <div className="mt-3 flex justify-end gap-2">
+        <Button variant="ghost" size="sm" onClick={onClose}>
+          {t.cancel}
+        </Button>
+        <Button size="sm" disabled={busy || !valid} onClick={confirm}>
+          {t.confirm}
+        </Button>
+      </div>
+    </Dialog>
   );
 }
 
