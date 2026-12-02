@@ -3,6 +3,10 @@ name: Image
 # Builds the panel's image for a server of one's own, for amd64 and arm64, and
 # publishes it to the GitHub Container Registry. Runs when a version is tagged
 # (v0.2.3 gives the tags 0.2.3, 0.2 and latest), or by hand.
+#
+# Each action is named by the commit it was at, not by a tag its publisher can
+# move. The build stops unless the agent and installer it makes are the ones
+# release/signatures.json signs (see the Dockerfile).
 on:
   push:
     tags: ['v*']
@@ -11,32 +15,57 @@ on:
 permissions:
   contents: read
   packages: write
+  # For the signed statement of where the image came from: this repository, this commit, this workflow.
+  id-token: write
+  attestations: write
 
 jobs:
   image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The tag names the version in package.json
+        if: github.ref_type == 'tag'
+        run: |
+          version="$(jq -r .version package.json)"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, and package.json says $version"
+            exit 1
+          fi
+      # A registry takes lower-case names only, and the owner's name may not be.
+      - id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       # The last stage of the Dockerfile runs on the image's own architecture, which is emulated for arm64.
-      - uses: docker/setup-qemu-action@v4
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ${{ steps.name.outputs.image }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,enable=${{ github.event_name == 'workflow_dispatch' }}
-      - uses: docker/build-push-action@v7
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      # Anyone can check the image against it:
+      #   gh attestation verify oci://ghcr.io/<owner>/radar-prism@sha256:<digest> --repo <owner>/radar-prism
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.name.outputs.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      - name: The digest, which is what the compose files name
+        run: echo "\`${{ steps.name.outputs.image }}@${{ steps.build.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"

@@ -24,6 +24,8 @@ const SIZE = {
   sm: 'h-9 rounded-[10px] px-3.5 text-[14px]',
   md: 'h-11 rounded-[10px] px-[18px] text-[15px]',
   lg: 'h-12 rounded-xl px-5 text-[16px]',
+  // A button that is only an icon: as tall as the small one, and square.
+  icon: 'size-9 rounded-[10px]',
 } as const;
 
 export function Button({

@@ -12,7 +12,10 @@
 Cloudflare：运行 `pnpm cf:deploy --new-setup-key` 换一个。VPS：`docker compose exec panel setup-key` 可以随时再看。初始化完成后口令就作废了，不需要保管。
 
 **服务器装了 Agent，面板上一直离线。**
-在那台服务器上看 `systemctl status prism-agent` 和 `journalctl -u prism-agent -n 50`。常见原因：Token 贴错了（在面板里"更换 Token"后重装）；面板地址不是 `https://`；面板域名走 Cloudflare 而且开了会弹验证页的防护（Under Attack 模式、质询规则），Agent 不是浏览器，过不了验证页。
+在那台服务器上看 `systemctl status prism-agent` 和 `journalctl -u prism-agent -n 50`。常见原因：Token 贴错了（在面板里"更换 Token"，然后在服务器上再运行一次面板给出的安装命令，出现提示时粘贴新的）；面板地址不是 `https://`；面板域名走 Cloudflare 而且开了会弹验证页的防护（Under Attack 模式、质询规则），Agent 不是浏览器，过不了验证页。
+
+**安装命令报 `openssl: command not found`，或者 `Verification Failure`。**
+前一种是系统里没有 openssl 命令，装上再运行：`apt install openssl` 或 `dnf install openssl`。后一种是验签没通过，安装脚本没有被运行：下载到的不是发布私钥签过的那一份。常见原因是面板前面有验证页或登录页（Cloudflare 的质询、Access），下载到的其实是一个网页；也可能是命令里的公钥和面板现在用的不是同一把，比如面板重新部署成了自己签名的版本，这时从面板上重新复制命令。排除这两种之后还验不过，不要绕过它去安装。
 
 **地区识别错了。**
 在服务器页面点"编辑"手选国家。手选之后不会再被自动识别覆盖。
@@ -27,7 +30,7 @@ Cloudflare 免费套餐受每日请求额度限制：每 2 秒上报约 40 台�
 安装脚本只支持 Linux 加 systemd。Agent 本身可以在其他环境[手动运行](agent.md#手动运行)，但那不在测试范围内。
 
 **为什么没有自动更新？**
-自动更新意味着面板能让所有服务器执行新程序，面板一旦被攻破，所有服务器跟着沦陷。所以面板只提示有新版本，什么时候更新由你决定。
+自动更新意味着有人能让所有服务器在同一时刻执行新程序。所以面板只提示有新版本，什么时候更新由你决定；更新时服务器会先验签，见 [Agent 文档](agent.md#更新和卸载)。
 
 ## 资源占用
 

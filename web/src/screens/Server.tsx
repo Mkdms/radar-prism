@@ -7,20 +7,21 @@ import { LATENCY } from '../lib/features.ts';
 import { bytesText, clock, countText, cx, dayText, duration, monthDay, percent, platformName, rate, rateText, virtName } from '../lib/format.ts';
 import { type Series, type Spread, seriesFor, spreadOf, useHistory, useTraffic } from '../lib/history.ts';
 import { type Dict, dict, regionName, useT } from '../lib/i18n.ts';
+import { hasSetup, olderThan, uninstallLine, updateLine } from '../lib/install.ts';
 import { MORE, getLatest, getPingRing, getRing, getServers, getStatus, liveFrom, useLive } from '../lib/live.ts';
 import { groupLabel, sameGroup } from '../lib/groups.ts';
 import { findRegion, placeLabel, serverTitle } from '../lib/places.ts';
 import { navigate } from '../lib/router.ts';
 import { ALERT_AT, C } from '../lib/theme.ts';
 import { isVisitor, shows } from '../lib/viewer.ts';
-import { CopyButton } from '../ui/CopyButton.tsx';
+import { CommandBox } from '../ui/CommandBox.tsx';
 import { Dialog } from '../ui/Dialog.tsx';
 import { type Build, Plot } from '../ui/Plot.tsx';
 import { Reading } from '../ui/Reel.tsx';
 import { SampleLine } from '../ui/SampleLine.tsx';
 import { WorldMap } from '../ui/WorldMap.tsx';
 import { Button, FormError, Link, Tab } from '../ui/controls.tsx';
-import { CODE, ServerFields, TokenReveal } from './AddServer.tsx';
+import { ServerFields, TokenReveal, VerifiedCommand } from './AddServer.tsx';
 import { PlanSection, draftOf, planOf } from './PlanFields.tsx';
 import { Legend, RenewDialog, daysUntil, describeServer, mapNodes, renewTerm, useTick } from './shared.tsx';
 
@@ -668,16 +669,6 @@ function Fact({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** Whether an agent's version is behind the one this panel was built with. Unnumbered builds are left alone. */
-function olderThan(have: string, want: string): boolean {
-  const parse = (v: string) => (/^\d+\.\d+\.\d+$/.test(v) ? v.split('.').map(Number) : null);
-  const a = parse(have);
-  const b = parse(want);
-  if (!a || !b) return false;
-  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i]! < b[i]!;
-  return false;
-}
-
 /** What the machine is: facts that stay the same from one reading to the next. */
 function SystemList({ server, onUpdate }: { server: Server; onUpdate: () => void }) {
   const t = useT();
@@ -866,18 +857,21 @@ function TokenDialog({ open, server, onClose }: DialogProps) {
 }
 
 /**
- * How to bring a server's agent up to date: the install command again. The panel has no way to do it
- * for the server, on purpose, so the page has to say what the admin runs.
+ * How to bring a server's agent up to date. The panel has no way to do it for the server, on purpose,
+ * so the page has to say what the admin runs.
+ *
+ * An agent installed since 0.2.8 left its installer on the server, with the release key: one command
+ * there fetches the new installer and runs it only if that key signed it. An older one is brought up
+ * the way a new server is: with the lines that check the installer before running it.
  */
 function UpdateDialog({ open, server, onClose }: DialogProps) {
   const t = useT();
-  const install = `curl -fsSL ${location.origin}/install.sh | sudo sh -s -- ${location.origin}`;
+  const local = hasSetup(server.host?.agent);
   return (
     <Dialog open={open} onClose={onClose} title={t.updateTitle(serverTitle(server), __AGENT_VERSION__)}>
-      <p className="text-[15px] leading-6 text-mid">{t.updateHelp}</p>
-      <pre className={`mt-4 ${CODE}`}>{install}</pre>
-      <div className="mt-1 flex items-center justify-between">
-        <CopyButton text={install} label={t.copyCommand} />
+      <p className="text-[15px] leading-6 text-mid">{local ? t.updateHelp : t.updateHelpFirst}</p>
+      {local ? <CommandBox className="mt-4" label={t.updateCommand} lines={updateLine} /> : <VerifiedCommand className="mt-4" label={t.updateCommand} />}
+      <div className="mt-6 flex justify-end">
         <Button size="sm" onClick={onClose}>
           {t.done}
         </Button>
@@ -889,16 +883,15 @@ function UpdateDialog({ open, server, onClose }: DialogProps) {
 function DeleteDialog({ open, server, onClose }: DialogProps) {
   const t = useT();
   const { error, busy, run } = useAction(() => navigate('/'));
-  // The installer takes away what it put there. It is fetched from this panel, as the install command was.
-  const uninstall = `curl -fsSL ${location.origin}/install.sh | sudo sh -s -- uninstall`;
+  // The installer takes away what it put there. Since 0.2.8 it is kept on the server, and removing asks the
+  // panel for nothing. An agent from before is removed by the panel's installer, checked first like any other.
+  const agent = server.host?.agent;
+  const fromBefore = !!agent && !hasSetup(agent);
   return (
     <Dialog open={open} onClose={onClose} title={t.deleteTitle(serverTitle(server))}>
       <p className="text-[15px] leading-6 text-mid">{t.deleteWarn}</p>
       <p className="mt-4 text-[15px] leading-6 text-mid">{t.uninstallHelp}</p>
-      <pre className={`mt-3 ${CODE}`}>{uninstall}</pre>
-      <div className="mt-1">
-        <CopyButton text={uninstall} label={t.copyCommand} />
-      </div>
+      {fromBefore ? <VerifiedCommand className="mt-3" label={t.uninstallCommand} args="uninstall" /> : <CommandBox className="mt-3" label={t.uninstallCommand} lines={uninstallLine} />}
       <FormError>{error}</FormError>
       <div className="mt-3 flex justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={onClose}>

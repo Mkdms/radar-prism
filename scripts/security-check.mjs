@@ -6,19 +6,24 @@
 //   2. the agent's own tests: it refuses redirects and never sends its token in clear text
 //   3. known vulnerabilities in what the Linux builds of the agent actually use (govulncheck)
 //   4. the agent builds the panel hands out match their checksums, and are built from the current source
+//   5. the installer and the checksums carry a signature that the key served beside them checks,
+//      and the installer names those same checksums
+//   6. nothing is fetched by a name that can be moved to other contents: every image, in the compose
+//      files and the Dockerfile, is named by its digest, and every action in the workflow by its commit
 //
 // Go must be on PATH, or point GO at the binary, as for "pnpm build:agent".
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { delimiter, dirname, join } from 'node:path';
+import { ARCHES, buildAgent, go, installerFor, version } from './agent-build.mjs';
+import { SIGNED, readRelease, root, sha256, verify } from './signing.mjs';
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const agent = join(root, 'agent');
-const go = process.env.GO || 'go';
+const served = join(root, 'web', 'public', 'agent');
 const win = process.platform === 'win32';
+// The scanner is a program this check runs. A fixed version, which Go's checksum database vouches for, not whatever is newest today.
+const GOVULNCHECK = 'golang.org/x/vuln/cmd/govulncheck@v1.10.0';
 
 const results = [];
 function step(what, run) {
@@ -54,11 +59,11 @@ const bin = mkdtempSync(join(tmpdir(), 'radar-prism-vuln-'));
 try {
   let tool = '';
   step('govulncheck is available', () => {
-    sh(go, ['install', 'golang.org/x/vuln/cmd/govulncheck@latest'], { cwd: agent, env: { ...process.env, GOBIN: bin } });
+    sh(go, ['install', GOVULNCHECK], { cwd: agent, env: { ...process.env, GOBIN: bin } });
     tool = join(bin, win ? 'govulncheck.exe' : 'govulncheck');
     if (!existsSync(tool)) throw new Error('govulncheck was not built');
   });
-  for (const arch of ['amd64', 'arm64']) {
+  for (const arch of ARCHES) {
     step(`no known vulnerabilities reachable in the linux/${arch} agent`, () => {
       if (!tool) throw new Error('govulncheck is not available');
       // govulncheck calls "go" itself, so the Go in use has to be on its PATH.
@@ -71,32 +76,63 @@ try {
   rmSync(bin, { recursive: true, force: true });
 }
 
+const sums = {};
 step('the agent builds the panel serves match their checksums', () => {
-  const dir = join(root, 'web', 'public', 'agent');
-  const lines = readFileSync(join(dir, 'SHA256SUMS'), 'utf8').trim().split('\n');
-  if (lines.length === 0) throw new Error('SHA256SUMS is empty');
+  const lines = readFileSync(join(served, 'SHA256SUMS'), 'utf8').trim().split('\n');
+  if (lines.length !== ARCHES.length) throw new Error(`SHA256SUMS lists ${lines.length} builds, and there should be ${ARCHES.length}`);
   for (const line of lines) {
     const [want, file] = line.trim().split(/\s+/);
-    const got = createHash('sha256').update(readFileSync(join(dir, file))).digest('hex');
-    if (got !== want) throw new Error(`${file} does not match its checksum`);
+    if (sha256(readFileSync(join(served, file))) !== want) throw new Error(`${file} does not match its checksum`);
+    sums[file.replace('prism-agent-linux-', '')] = want;
   }
   return `${lines.length} builds checked`;
+});
+
+step('the installer and the checksums are signed, and the installer names those checksums', () => {
+  const key = readFileSync(join(served, 'release.pub'), 'utf8').trim();
+  for (const name of SIGNED) {
+    if (!verify(readFileSync(join(served, name)), readFileSync(join(served, `${name}.sig`)), key)) throw new Error(`${name} does not check against the key served beside it: run "pnpm build:agent"`);
+  }
+  // The signature on the installer is what a server checks. It covers the agent only because the installer names the agent's checksums.
+  if (readFileSync(join(served, 'install.sh'), 'utf8') !== installerFor(sums)) throw new Error('the installer is not agent/install.sh with the version and these checksums written in: run "pnpm build:agent"');
+  const kept = readRelease();
+  const whose = kept?.key === key ? (kept.version === version && SIGNED.every((name) => kept.files[name]?.sha256 === sha256(readFileSync(join(served, name)))) ? `release ${version}'s own signatures` : 'the release key') : 'a key that is not the release key: a build of your own';
+  return `signed with ${whose}\n${key}`;
+});
+
+step('images and actions are named by what they contain, not by a tag that can be moved', () => {
+  const loose = [];
+  for (const file of readdirSync(join(root, 'selfhost')).filter((name) => /^compose.*\.ya?ml$/.test(name))) {
+    for (const [, image] of readFileSync(join(root, 'selfhost', file), 'utf8').matchAll(/^\s*image:\s*(\S+)/gm)) {
+      // "${PRISM_IMAGE:-name}" is the image a panel runs unless its owner names another.
+      const named = /^\$\{\w+:-(.+)\}$/.exec(image)?.[1] ?? image;
+      if (!/@sha256:[0-9a-f]{64}$/.test(named)) loose.push(`selfhost/${file}: ${named}`);
+    }
+  }
+  const dockerfile = readFileSync(join(root, 'Dockerfile'), 'utf8');
+  const stages = [...dockerfile.matchAll(/^FROM\s.*\sAS\s+(\S+)/gim)].map((m) => m[1]);
+  for (const [, image] of dockerfile.matchAll(/^(?:FROM\s+(?:--platform=\S+\s+)?|#\s*syntax=)(\S+)/gim)) {
+    if (!stages.includes(image) && !/@sha256:[0-9a-f]{64}$/.test(image)) loose.push(`Dockerfile: ${image}`);
+  }
+  const workflows = join(root, '.github', 'workflows');
+  for (const file of existsSync(workflows) ? readdirSync(workflows) : []) {
+    for (const [, action] of readFileSync(join(workflows, file), 'utf8').matchAll(/^\s*-?\s*uses:\s*(\S+)/gm)) {
+      if (!/@[0-9a-f]{40}$/.test(action)) loose.push(`.github/workflows/${file}: ${action}`);
+    }
+  }
+  if (loose.length) throw new Error('named by a tag alone:\n' + loose.join('\n'));
 });
 
 // A build of the same source with the same Go comes out byte for byte the same. So building again and
 // comparing shows that what the panel hands out is this source, not a build left over from before a fix.
 const again = mkdtempSync(join(tmpdir(), 'radar-prism-rebuild-'));
 try {
-  const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-  for (const arch of ['amd64', 'arm64']) {
+  for (const arch of ARCHES) {
     step(`the linux/${arch} agent the panel serves is built from the current source`, () => {
       const file = `prism-agent-linux-${arch}`;
       const out = join(again, file);
-      // Without the stamp of the commit it was built at, a build depends on the source and the version alone,
-      // so the same source gives the same file whatever state the working copy is in.
-      sh(go, ['build', '-trimpath', '-buildvcs=false', '-ldflags', `-s -w -X main.version=${version}`, '-o', out, '.'], { cwd: agent, env: { ...process.env, GOOS: 'linux', GOARCH: arch, CGO_ENABLED: '0' } });
-      const hash = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
-      if (hash(out) !== hash(join(root, 'web', 'public', 'agent', file))) throw new Error(`${file} differs from a fresh build of version ${version}: run "pnpm build:agent"`);
+      buildAgent('linux', arch, out, { stdio: ['ignore', 'pipe', 'pipe'] });
+      if (sha256(readFileSync(out)) !== sha256(readFileSync(join(served, file)))) throw new Error(`${file} differs from a fresh build of version ${version}: run "pnpm build:agent"`);
     });
   }
 } finally {

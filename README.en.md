@@ -126,18 +126,28 @@ The last command prints the **setup key**. Open `https://your-domain`, enter it,
 
 ## Add a server
 
-A monitored server needs Linux with systemd, on amd64 or arm64.
+A monitored server needs Linux with systemd, on amd64 or arm64, and the `curl` and `openssl` commands, which the usual systems come with.
 
 1. Click **Add server** at the top right of the panel and give it a name. Region and category are optional; so are the traffic allowance and renewal date, which can be filled in later.
-2. The panel shows an install command and a token. Run the command on that server:
+2. The panel shows the install command and a token. Copy the command with the button in its corner and paste it on that server. It looks like this (the button hands it over as one line):
 
    ```sh
-   curl -fsSL https://your-panel/install.sh | sudo sh -s -- https://your-panel
+   (cd "$(mktemp -d)" &&
+     curl -fsSLO https://your-panel/agent/install.sh -O https://your-panel/agent/install.sh.sig &&
+     echo <release key> | base64 -d > install.key &&
+     openssl dgst -sha256 -verify install.key -keyform DER -signature install.sh.sig install.sh &&
+     sudo sh install.sh https://your-panel install.key)
    ```
 
 3. Paste the token when asked (it is not echoed and stays out of the shell history). The server appears on the panel within seconds.
 
-The install script does four things: downloads the agent for the server's CPU from your panel and checks its SHA-256; creates a system account with no login; stores the token in a file only root and that account can read; installs and starts a systemd service. The agent is never run as root.
+The command downloads the installer and its signature, checks the signature with the **release key** written in it, and only then runs the installer as root. The private half of that key is not on the panel, so someone who takes the panel over still cannot replace the installer or the agent. The release key of official builds is the line below, and the command your panel gives should carry the same one (a panel built from source you changed signs with a key of your own: see [the notes](docs/en/deploy.md#deploying-source-you-changed)):
+
+```
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOJjODS3Tsi/Vtlocv0T7+/HK9qA63aWt6jZw7MivQyBkbm4fkcormEvbGpH48EMuFOB77JBFEs/ywP7fQxCq/Q==
+```
+
+What the installer does: checks the agent's SHA-256, which is written in the installer and so covered by its signature; creates a system account with no login; stores the token in a file only root and that account can read; installs and starts a systemd service. The agent is never run as root.
 
 Tested on Debian 12, Ubuntu 18.04 and 24.04, Rocky Linux 8 and 9, AlmaLinux 8 and 9, CentOS Stream 9 and CentOS 7. Older systems get a weaker sandbox; the differences are listed in [the agent guide](docs/agent.md).
 
@@ -147,19 +157,20 @@ Where each command is run is said in front of it.
 
 | | Panel on Cloudflare | Panel on your own server |
 |---|---|---|
-| **Update the panel** | On your own computer, in the `radar-prism` directory you cloned to deploy: `git pull && pnpm install && pnpm cf:deploy` | On the panel's server, in `/opt/radar-prism`: `docker compose pull && docker compose up -d` |
-| **Update an agent** | On the monitored server: run the install command again. The panel says when a newer version exists; nothing updates by itself | The same |
+| **Update the panel** | On your own computer, in the `radar-prism` directory you cloned to deploy: `git fetch --tags && git checkout v<new version> && pnpm install --frozen-lockfile && pnpm cf:deploy` | On the panel's server, in `/opt/radar-prism`: download the compose file you deployed with again, then `docker compose up -d`. See [the notes](docs/en/deploy.md#your-own-server-once-it-runs) |
+| **Update an agent** | On the monitored server: `sudo /usr/local/sbin/prism-agent-setup update`. The panel says when a newer version exists; nothing updates by itself. An agent installed before 0.2.8 is updated the first time with the install command the panel gives, and keeps its token and settings | The same |
 | **Back up** | In the panel: Settings → Backup exports the servers and settings (not the account or the history) | The same; or pack the whole data volume, account and history included: see [the notes](docs/en/deploy.md#backing-up-a-servers-panel-and-a-proxy-of-your-own) |
-| **Remove an agent** | On the monitored server: `curl -fsSL https://your-panel/install.sh \| sudo sh -s -- uninstall` | The same |
+| **Remove an agent** | On the monitored server: `sudo /usr/local/sbin/prism-agent-setup uninstall`. The panel need not be there any more | The same |
 | **Remove the panel** | On your own computer, in the `radar-prism` directory: `pnpm --filter radar-prism-worker exec wrangler delete` | On the panel's server, in `/opt/radar-prism`: `docker compose down --volumes` |
 
-Removing the panel deletes all its data for good. Remove the agents first, since the uninstall script is downloaded from the panel.
+Removing the panel deletes all its data for good. The agents do not go with it: each is removed on its own server.
 
 ## Security
 
 - **The agent** listens on no port, takes no commands, does not run as root and never updates itself. A compromised panel is not a compromised fleet.
 - **The panel** keeps the password with Argon2id, asks for a second factor and throttles sign-in, checks where every changing request comes from, and loads nothing from outside. Without signing in, nothing can be read by default.
-- **What is left** is the moment of installing and updating: the install command runs as root, and the script and the agent come from your panel. Guard the account that can deploy the panel.
+- **Installing and updating**: the installer and the agent are signed with a release key whose private half is not on the panel, and a server checks the signature before it runs them as root. Updating and removing are commands on the server itself. Whoever takes the panel over cannot change what a server runs.
+- **Images and builds**: the compose files name each image by its digest, the fingerprint of its contents, not by `latest`, which can be pointed elsewhere. The images the build starts from, and the build steps on GitHub, are fixed the same way.
 - This project has not had a third-party security audit.
 
 The details of each are in [Security](docs/en/security.md).
@@ -177,7 +188,7 @@ The longer guides are in Chinese for now:
 - [Deploying to Cloudflare](docs/cloudflare.md) and [to your own server](docs/self-hosting.md): allowances, secrets, Cloudflare Access, updating, moving, building from source, what was and was not tested
 - [The agent](docs/agent.md): the install script, tested systems, disk and packet rates, report interval
 - [The CVE page](docs/cve.md): how sources are merged and batches folded, licenses
-- [Development](docs/development.md): layout, running and testing
+- [Development](docs/development.md): layout, running and testing, signing a build of your own (in Chinese; the last is in English [here](docs/en/deploy.md#deploying-source-you-changed))
 
 ## Roadmap
 

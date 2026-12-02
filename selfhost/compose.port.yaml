@@ -14,7 +14,9 @@
 
 services:
   panel:
-    image: ${PRISM_IMAGE:-ghcr.io/mkdms/radar-prism:latest}
+    # A version and its digest: the digest is the image's contents, so what runs here cannot change
+    # until this line does. To update, put the new release's line here (or in .env, as PRISM_IMAGE).
+    image: ${PRISM_IMAGE:-ghcr.io/mkdms/radar-prism:0.2.7@sha256:53c199ec4df469a9d8d39bbdbdcb8d67106ad5ea9dcc111f8267bc9b297ce1c6}
     restart: unless-stopped
     init: true
     volumes:
@@ -23,7 +25,7 @@ services:
     # for who is connecting, so it must only be reachable through the proxy.
 
   caddy:
-    image: caddy:2
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
     restart: unless-stopped
     depends_on:
       - panel

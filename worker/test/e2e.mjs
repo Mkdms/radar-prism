@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as OTPAuth from 'otpauth';
+import { KEY_LINE, verify } from '../../scripts/signing.mjs';
 
 const workerDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const root = resolve(workerDir, '..');
@@ -287,6 +288,27 @@ async function main() {
     const { id, token } = r.data ?? {};
     check('a new server keeps its category, trimmed', r.data?.group === 'staging', r.data);
     check('creating a server returns a token', r.status === 201 && /^[0-9a-f]{12}\.[\w-]{43}$/.test(token ?? ''), r.data);
+
+    {
+      // What a server is given to install the agent with. Asked for without a session, as a server asks.
+      const got = async (path) => {
+        const res = await fetch(ORIGIN + path);
+        return { status: res.status, body: Buffer.from(await res.arrayBuffer()) };
+      };
+      const installer = await got('/agent/install.sh');
+      const signature = await got('/agent/install.sh.sig');
+      const releaseKey = (await got('/agent/release.pub')).body.toString().trim();
+      check(
+        'the installer is handed out with its signature, and the key the panel shows checks it',
+        installer.status === 200 && signature.status === 200 && KEY_LINE.test(releaseKey) && verify(installer.body, signature.body, releaseKey),
+        [installer.status, signature.status, releaseKey.slice(0, 40)],
+      );
+      check('an installer with one byte more does not pass', !verify(Buffer.concat([installer.body, Buffer.from('\n')]), signature.body, releaseKey));
+      const moved = (await got('/install.sh')).body.toString();
+      check('the address the installer used to be at only says where it went', moved.includes('nothing was changed on this machine') && !moved.includes('systemctl'), moved.slice(0, 60));
+      const missing = (await got('/agent/release.key')).body.toString().trim();
+      check('an address that holds no key does not read as one', !KEY_LINE.test(missing), missing.slice(0, 40));
+    }
 
     check('agent socket refuses a malformed token', (await handshake('/agent/ws', { Authorization: 'Bearer nope' })) === 401);
     check('agent socket refuses a wrong token', (await handshake('/agent/ws', { Authorization: `Bearer ${id}.${'A'.repeat(43)}` })) === 401);

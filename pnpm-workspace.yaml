@@ -8,3 +8,9 @@ allowBuilds:
   workerd: true
 
 minimumReleaseAge: 4320
+
+# miniflare, which wrangler uses to run the panel on a developer's machine, names ws 8.21.0
+# exactly. That version answers pings without limit (GHSA-37g9-w4hg-h9qr); 8.23 does not.
+# None of this is in the panel that is deployed: it is what local development and the tests run on.
+overrides:
+  miniflare>ws: 8.23.1

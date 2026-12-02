@@ -25,7 +25,7 @@ What differs between Cloudflare and a server of your own:
 | Cost | The free plan is enough | The server itself |
 | Scale | Bound by Cloudflare's daily allowance: about 40 servers reporting every 2 seconds, about 100 at every 5 | No allowance to run out |
 | Where the data is | Cloudflare's Durable Object | A Docker volume on the server |
-| Updating | `pnpm cf:deploy` | `docker compose pull && docker compose up -d` |
+| Updating | Check out the new tag, then `pnpm cf:deploy` | Download the compose file again, then `docker compose up -d` |
 
 **Options 2 to 4 ask the same of the server**: Linux on amd64 or arm64, with Docker and its Compose plugin (`curl -fsSL https://get.docker.com | sudo sh` installs both). One core, 512 MB of memory and 5 GB of disk are enough; measurements are under [Resource use](faq.md#resource-use).
 
@@ -38,10 +38,12 @@ On your own computer, with Node 24+, pnpm and Go 1.27+.
 1. Get the code and its dependencies:
 
    ```sh
-   git clone https://github.com/Mkdms/radar-prism.git
+   git clone --branch v0.2.8 https://github.com/Mkdms/radar-prism.git
    cd radar-prism
-   pnpm install
+   pnpm install --frozen-lockfile
    ```
+
+   `v0.2.8` is a release tag: what is deployed is one fixed version, not a branch that keeps moving. [The tags](https://github.com/Mkdms/radar-prism/tags) show whether there is a newer one.
 
 2. Open `worker/wrangler.jsonc` and replace `prism.example.com` with the domain you want to use. No DNS record needs to exist yet.
 
@@ -57,13 +59,17 @@ On your own computer, with Node 24+, pnpm and Go 1.27+.
    pnpm cf:deploy
    ```
 
-   It runs the security checks, builds, uploads, and ends by printing the **setup key**. The key is shown this once, so write it down.
+   It builds, runs the security checks, uploads, and ends by printing the **setup key**. The key is shown this once, so write it down.
+
+   The build stops, and nothing is uploaded, unless the agent and the installer it made are the ones this version's release signatures were made for. Built from a release tag they always are: the agent builds to the same bytes on every machine. A build of source you changed is signed with a key of your own instead: see [Deploying source you changed](#deploying-source-you-changed).
 
 5. Open your domain, enter the setup key, and set a password and two-step sign-in.
 
-6. Turn on two-step sign-in for the Cloudflare account too: whoever can change this Worker can replace the install script.
+6. Turn on two-step sign-in for the Cloudflare account too: whoever can change this Worker can read everything on the panel and replace its pages. The installer and the agent are signed, and those they cannot replace: see [Security](security.md).
 
 The deploy command makes the panel's two secrets on the first run and stores them at Cloudflare. If you lose the setup key before using it, `pnpm cf:deploy --new-setup-key` makes another.
+
+To update later: `git fetch --tags && git checkout v<new version> && pnpm install --frozen-lockfile && pnpm cf:deploy`.
 
 ## Option 2: a server with Caddy
 
@@ -169,7 +175,15 @@ What was and was not tested of this setup is in [docs/self-hosting.md](../self-h
 
 Options 2 to 4 each run two containers: the panel, and Caddy or cloudflared in front of it. The panel makes the setup key itself on its first start, and the key is used once. Until setup is done, anyone holding it could create the administrator first, so finish the last step soon after starting.
 
-Whichever way the panel is reached through Cloudflare, keep challenge pages (Under Attack mode, bot challenges) off `/agent/*` and `/install.sh`: the agent is not a browser and cannot pass them.
+Whichever way the panel is reached through Cloudflare, keep challenge pages (Under Attack mode, bot challenges) off `/agent/*`, where the agent reports and the installer and the agent are downloaded from: neither the agent nor the install lines are a browser, and they cannot pass them.
+
+**Updating.** The compose files name the panel's image by version and digest. A digest is the fingerprint of the image's contents, so what runs on the server never changes by itself, and `docker compose pull` finds nothing new. After each release the compose files in the repository name the new image: download the one you deployed with again, then `docker compose up -d`. If you changed your compose file and want to keep it, put the new line in `.env` instead, where it wins over the file:
+
+```
+PRISM_IMAGE=ghcr.io/mkdms/radar-prism:0.2.7@sha256:53c199ec4df469a9d8d39bbdbdcb8d67106ad5ea9dcc111f8267bc9b297ce1c6
+```
+
+That is the current one. A panel deployed with 0.2.7 or earlier has a compose file that says `latest`: download it again once, and from then on the image is fixed.
 
 ## Backing up a server's panel, and a proxy of your own
 
@@ -187,4 +201,45 @@ The archive holds the panel's secrets. To restore it into an empty volume: `dock
 
 **Your own reverse proxy**, in place of Caddy: publish the panel's port 8787 on `127.0.0.1` only and proxy to it. The proxy must terminate HTTPS, pass `Host` unchanged, set `X-Forwarded-Proto`, append the address it sees to `X-Forwarded-For`, and allow WebSocket upgrades. Never expose port 8787 itself.
 
-**Building the image yourself**: clone the repository, run `docker build -t radar-prism .`, and add `PRISM_IMAGE=radar-prism` to `.env`.
+**Building the image yourself**: `git clone --branch v0.2.8 https://github.com/Mkdms/radar-prism.git`, run `docker build -t radar-prism .` in it, and add `PRISM_IMAGE=radar-prism` to `.env`. The build stops unless the agent and installer it made are the ones the release signed, which they are when built from a release tag. For source you changed, see below.
+
+## Deploying source you changed
+
+The project is yours to change and run. The one thing to know about is signing: the installer and the agent that a panel hands to servers are signed, and a server runs them only if the signature checks ([why](security.md)). Official releases are signed by the maintainer. A build of source you changed is not an official release, and you sign it yourself. You do not need the official key, and nothing asks for it.
+
+| What you changed | What to do |
+|---|---|
+| Nothing yet: developing on your own machine | Nothing. `pnpm build` signs with a key it makes for this machine only (`dist/dev-signing-key.pem`) |
+| The panel (`web/`, `worker/`), but not `agent/` or the version | No signing. The agent and installer build to the same bytes as the official ones, so the official signatures still fit |
+| `agent/` (the agent or the installer), or the version | Make a key of your own and sign with it, as below |
+
+Make the key once, and keep it outside the repository and off the panel:
+
+```sh
+pnpm release:key ~/prism-signing-key.pem     # makes the key and prints its public half
+```
+
+To Cloudflare, with the key:
+
+```sh
+PRISM_SIGNING_KEY=~/prism-signing-key.pem pnpm cf:deploy
+```
+
+In the second case of the table no key is needed, but `--untagged` is: `pnpm cf:deploy --untagged`. Without it the deploy is refused, because your commit is not one of the official release tags.
+
+An image of your own: the key cannot go into the image's build, so sign on your machine first, commit the signatures to your repository, then build:
+
+```sh
+PRISM_SIGNING_KEY=~/prism-signing-key.pem pnpm release:sign   # writes release/signatures.json
+git commit -am "Sign my build"
+docker build -t radar-prism .
+```
+
+To only try an image out: `docker build --build-arg PRISM_RELEASE=0 -t radar-prism .` signs with a key that is thrown away with the build, so after every rebuild the agents have to be installed again.
+
+Once you sign with your own key:
+
+- The lines your panel gives under "Add server" carry **your** public key, and that is the one your servers trust. It differs from the one published in the README, as it should.
+- After every change to `agent/` or the version, sign again: a deploy to Cloudflare with `PRISM_SIGNING_KEY` set does, and for an image run `pnpm release:sign` again.
+- Keep a copy of the key. Without it, servers that are already installed cannot check a newer build of yours, and each has to be installed again with a new key.
+- Moving servers from the official build to yours, or back, changes the key, so `prism-agent-setup update` on a server refuses. Install again on each server with the lines the panel gives; the token and settings are kept.

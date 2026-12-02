@@ -4,6 +4,13 @@
 //   pnpm cf:deploy --new-setup-key     also replaces the first-run setup key (if it was lost before setup was finished)
 //   pnpm cf:deploy --skip-checks       leaves out "pnpm check:security"
 //   pnpm cf:deploy --dry-run           does everything except upload
+//   pnpm cf:deploy --untagged          publishes a commit that is not a release
+//
+// What is published is a release, from the commit its tag names (git checkout v<version>):
+// a branch moves on, and a tag stays where it is. Another commit is published only when
+// asked for with --untagged. In either case the build stops unless the agent and its
+// installer come out as the ones release/signatures.json signs. A build of other source
+// is published by signing it with a key of your own: PRISM_SIGNING_KEY=<file> pnpm cf:deploy.
 //
 // The panel needs two secrets on the Worker. Nobody hands them out: whoever
 // deploys makes them. This script makes whichever is missing, sends it along
@@ -27,7 +34,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const workerDir = join(root, 'worker');
 const wranglerBin = join(workerDir, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
 const flags = new Set(process.argv.slice(2));
-const known = ['--new-setup-key', '--skip-checks', '--dry-run'];
+const known = ['--new-setup-key', '--skip-checks', '--dry-run', '--untagged'];
 for (const f of flags) {
   if (!known.includes(f)) {
     console.error(`Unknown option ${f}. Known: ${known.join(', ')}`);
@@ -43,11 +50,18 @@ function fail(text) {
 }
 
 /** Runs a package script in the repository and stops everything if it fails. */
-function step(title, script) {
+function step(title, script, env = {}) {
   say(`\n== ${title}`);
   // One fixed string for the shell: pnpm is a script on Windows, and the names passed here are written in this file.
-  const done = spawnSync(`pnpm ${script}`, { cwd: root, stdio: 'inherit', shell: true });
+  const done = spawnSync(`pnpm ${script}`, { cwd: root, stdio: 'inherit', shell: true, env: { ...process.env, ...env } });
   if (done.status !== 0) fail(`"pnpm ${script}" failed, so nothing was published.`);
+}
+
+/** Asks git about the working copy. Empty when git has no answer: not a checkout, or no git on this machine. */
+function git(...args) {
+  const done = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  // Only the end is trimmed: a line of 'git status' may begin with a space that is part of it.
+  return done.status === 0 ? done.stdout.trimEnd() : '';
 }
 
 /** Runs wrangler and gives back what it printed. CI=1 keeps it from waiting for an answer nobody will type. */
@@ -86,8 +100,24 @@ if (!/^\s*"routes"/m.test(config)) {
   say('Note: worker/wrangler.jsonc names no domain of yours, so the panel will be published at a *.workers.dev address.');
 }
 
+// Which commit this is. A release is the commit a version's tag names.
+const commit = git('rev-parse', '--short', 'HEAD');
+const tag = git('describe', '--tags', '--exact-match', 'HEAD');
+if (!commit) {
+  say('Note: this directory is not a git checkout, so there is no telling which commit is being published.');
+} else if (/^v\d+\.\d+\.\d+$/.test(tag)) {
+  // The domain is written into wrangler.jsonc before the first deploy, so that one file always differs.
+  const changed = git('status', '--porcelain').split('\n').map((line) => line.slice(3)).filter((file) => file && file !== 'worker/wrangler.jsonc');
+  say(`Publishing release ${tag} (commit ${commit})${changed.length ? `, with changes of your own in: ${changed.join(', ')}` : ''}.`);
+} else if (flags.has('--untagged') || process.env.PRISM_SIGNING_KEY) {
+  say(`Publishing commit ${commit}, which is not a release.`);
+} else {
+  fail(`Commit ${commit} is not a release, so nothing was published.\nA release is the commit a version's tag names. See them with "git tag --list 'v*'", then: git checkout v<version>\nTo publish this commit as it is: pnpm cf:deploy --untagged`);
+}
+
+// PRISM_RELEASE=1: no installer goes out signed with a key made up for the occasion.
+step('Build', 'build', { PRISM_RELEASE: '1' });
 if (!flags.has('--skip-checks')) step('Security checks', 'check:security');
-step('Build', 'build');
 
 say('\n== Secrets');
 const have = secretsOnWorker();

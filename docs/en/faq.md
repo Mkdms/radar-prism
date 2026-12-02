@@ -12,7 +12,10 @@
 On Cloudflare, `pnpm cf:deploy --new-setup-key` makes another. On your own server, `docker compose exec panel setup-key` shows it again at any time. Once setup is done the key opens nothing and need not be kept.
 
 **A server has the agent installed but stays offline on the panel.**
-On that server, look at `systemctl status prism-agent` and `journalctl -u prism-agent -n 50`. The usual causes: a mistyped token (replace it from the panel and install again); a panel address that is not `https://`; or a panel reached through Cloudflare with a protection that shows a challenge page (Under Attack mode, challenge rules), which the agent, not being a browser, cannot pass.
+On that server, look at `systemctl status prism-agent` and `journalctl -u prism-agent -n 50`. The usual causes: a mistyped token (replace it from the panel, then run the install command the panel gives on the server again and paste the new one when asked); a panel address that is not `https://`; or a panel reached through Cloudflare with a protection that shows a challenge page (Under Attack mode, challenge rules), which the agent, not being a browser, cannot pass.
+
+**The install lines say `openssl: command not found`, or `Verification Failure`.**
+The first means the system has no openssl command: install it (`apt install openssl` or `dnf install openssl`) and run the lines again. The second means the signature did not check, and the installer was not run: what was downloaded is not the file the release key signed. The usual cause is a challenge or sign-in page in front of the panel (a Cloudflare challenge, Access), so that what came down is a web page. It can also be that the key in the lines is not the one the panel signs with now, for instance after the panel was deployed again from a build signed with a key of your own: copy the lines from the panel again. If neither is the case, do not work around the check.
 
 **The region is wrong.**
 Pick the country by hand on the server's page, under Edit. The lookup does not override a region picked by hand.
@@ -27,7 +30,7 @@ Cloudflare's free plan is bound by a daily request allowance: about 40 servers a
 The install script supports Linux with systemd only. The agent itself can be run by hand elsewhere, but that is outside what is tested.
 
 **Why no automatic updates?**
-Automatic updates would mean the panel can make every server run a new program, so a compromised panel would compromise them all. The panel only says that a newer version exists; when to update is up to you.
+Automatic updates would mean someone can make every server run a new program at the same moment. The panel only says that a newer version exists; when to update is up to you, and the server checks the signature first.
 
 ## Resource use
 

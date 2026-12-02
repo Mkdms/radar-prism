@@ -18,6 +18,18 @@ On the panel's side:
 - Every request that changes something, and every WebSocket, is checked for the site it comes from. Pages carry a content security policy and load nothing from outside.
 - Without a session, all that can be read is what the admin has ticked for [the public page](public-page.md). By default that is nothing.
 
-The risk that remains is **the moment of installing or updating**. The install command runs as root, and both the script and the agent come from your panel. Whoever controls the panel's deployment (the Cloudflare account, or root on the panel's server) could take over a server the next time you run the install command on it. The panel's sign-in password alone does not allow that: the panel has no interface for changing those files.
+Installing and updating:
+
+- **The installer and the agent are signed.** The private half of the release key is not on the panel. Before a server runs the installer as root, it checks the signature with openssl and the release key written in the install lines; if the check fails, nothing runs. The agent's SHA-256 is written in the installer, so the signature covers the agent too.
+- **Updating and removing are commands on the server itself.** An update fetches the panel's new installer and runs it only if it checks against the key kept on the server since the agent was installed, and is not an older version. Removing asks the panel for nothing.
+- So whoever controls the panel's deployment (the Cloudflare account, or root on the panel's server) cannot change what a server runs. What they can do is make installing and updating fail.
+- Two things this does not cover: the release key's private half being leaked; and a first install whose lines were copied from a panel that was already taken over. Against the second, compare the key in the lines with the one published in the README.
+
+Builds and images:
+
+- The compose files for a server of your own name each image by its digest, the fingerprint of its contents, not by a tag such as `latest` that can be pointed elsewhere. What runs on the server does not change until you change that line.
+- The images the build starts from, and every build step on GitHub, are fixed by their contents as well. Dependencies are fixed by `pnpm-lock.yaml` and `go.sum`.
+- A deploy to Cloudflare is built from a release tag. The agent builds to the same bytes on every machine, and the build stops unless what it made is what the release signed.
+- Images from 0.2.8 on carry a statement, signed by GitHub, of the commit they were built from: `gh attestation verify oci://ghcr.io/mkdms/radar-prism@sha256:<digest> --repo Mkdms/radar-prism`.
 
 This project has had no third-party security audit.

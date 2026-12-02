@@ -1,27 +1,82 @@
-import { type FormEvent, useMemo, useState } from 'react';
+import { type FormEvent, type ReactNode, useMemo, useState } from 'react';
 import { ApiError, type Geo, api } from '../lib/api.ts';
+import { cx } from '../lib/format.ts';
 import { groupChoices } from '../lib/groups.ts';
 import { regionName, useLocale, useT } from '../lib/i18n.ts';
+import { oneLine, verifiedLines } from '../lib/install.ts';
 import { getServers, useLive } from '../lib/live.ts';
 import { REGIONS, findRegion, regionLead } from '../lib/places.ts';
+import { useReleaseKey } from '../lib/releaseKey.ts';
 import { Combo } from '../ui/Combo.tsx';
+import { CommandBox } from '../ui/CommandBox.tsx';
 import { CopyButton } from '../ui/CopyButton.tsx';
 import { Dialog } from '../ui/Dialog.tsx';
 import { Button, Field, FormError, Tab } from '../ui/controls.tsx';
 import { PlanSection, draftOf, planOf } from './PlanFields.tsx';
 
-/** A command or a token, set out to be read and copied. */
-export const CODE = 'rounded-[10px] border border-hair bg-raised p-4 font-mono text-[13px] leading-5 wrap-anywhere whitespace-pre-wrap text-hi';
+/**
+ * The command to paste on a server: it fetches the installer, checks it against the release key, and only
+ * then runs it as root. `args` is what the installer is run with: left out, it installs from this panel.
+ * The key is set in another colour than the command around it, and the line under it says what it is.
+ */
+export function VerifiedCommand({ label, args, className }: { label: string; args?: string; className?: string }) {
+  const t = useT();
+  const key = useReleaseKey();
+  // Not known yet. The room the command will take is held, so the dialog does not jump when it arrives.
+  if (key === undefined) return <div className={cx('h-[260px] rounded-[10px] border border-hair bg-raised', className)} aria-busy="true" />;
+  if (key === null) return <p className={cx('text-[15px] leading-6 text-mid', className)}>{t.noInstaller}</p>;
+  const lines = verifiedLines(location.origin, key, args);
+  return (
+    <>
+      {/* Shown in lines, to be read; copied as one, so that no terminal can break it up. */}
+      <CommandBox className={className} label={label} lines={lines} copy={oneLine(lines)} mark={key} />
+      {/* Where the words give each sentence a line of its own, it is kept; a line too long for the box still wraps. */}
+      <p className="mt-2 text-[13px] leading-5 text-pretty whitespace-pre-line text-mid">
+        <span className="text-hi">{t.keyHintLead}</span>
+        {t.keyHint}
+      </p>
+    </>
+  );
+}
+
+/** One step of the two it takes to connect a server: its number, what to do, and under it what that is done with. */
+function Step({ n, title, children }: { n: number; title: string; children: ReactNode }) {
+  return (
+    <li className="mt-6 first:mt-0">
+      <h3 className="flex items-center gap-2 text-[15px] leading-6 font-medium">
+        <span className="flex size-5 shrink-0 items-center justify-center rounded-full border border-hair-2 text-[12px] leading-none font-normal text-mid tabular-nums">{n}</span>
+        {title}
+      </h3>
+      {children}
+    </li>
+  );
+}
+
+/** A token set out to be copied: in the colour of the words, where a command is in the accent, since it is pasted in and not run. */
+function TokenBox({ token }: { token: string }) {
+  const t = useT();
+  // A token is the server's id and its secret with a dot between. Where it has to go onto two rows, it parts there.
+  const dot = token.indexOf('.') + 1;
+  return (
+    <div className="mt-3 flex items-center gap-1 rounded-[10px] border border-hair bg-raised py-1 pr-1 pl-4">
+      <code className="min-w-0 flex-1 py-2 font-mono text-[13px] leading-5 wrap-anywhere">
+        {token.slice(0, dot)}
+        <wbr />
+        {token.slice(dot)}
+      </code>
+      <CopyButton text={token} label={t.copyToken} className="shrink-0" bare />
+    </div>
+  );
+}
 
 /** Shows a freshly issued token with the command that starts the agent. It cannot be shown again. */
 export function TokenReveal({ token, onDone }: { token: string; onDone: () => void }) {
   const t = useT();
   const [way, setWay] = useState<'install' | 'manual'>('install');
-  const install = `curl -fsSL ${location.origin}/install.sh | sudo sh -s -- ${location.origin}`;
   const manual = `PRISM_SERVER=${location.origin} \\\nPRISM_TOKEN=${token} \\\n./prism-agent`;
   return (
     <>
-      <div className="-mx-3 mb-4 flex gap-1" role="tablist">
+      <div className="-mx-3 mb-5 flex gap-1" role="tablist">
         <Tab selected={way === 'install'} onClick={() => setWay('install')}>
           {t.tabInstall}
         </Tab>
@@ -30,22 +85,25 @@ export function TokenReveal({ token, onDone }: { token: string; onDone: () => vo
         </Tab>
       </div>
       {way === 'install' ? (
-        <>
-          <p className="text-[15px] leading-6 text-mid">{t.installHelp}</p>
-          <pre className={`mt-4 ${CODE}`}>{install}</pre>
-          <div className="mt-1">
-            <CopyButton text={install} label={t.copyCommand} />
-          </div>
-          <pre className={`mt-3 ${CODE}`}>{token}</pre>
-        </>
+        <ol>
+          <Step n={1} title={t.stepRun}>
+            <p className="mt-1 text-[14px] leading-6 text-pretty whitespace-pre-line text-mid">{t.stepRunNote}</p>
+            <VerifiedCommand className="mt-3" label={t.installCommand} />
+          </Step>
+          <Step n={2} title={t.stepToken}>
+            <TokenBox token={token} />
+            {/* The one thing here that cannot be undone by reading on, so it is not set back like the notes. */}
+            <p className="mt-2 text-[14px] leading-6 text-pretty">{t.tokenOnce}</p>
+          </Step>
+        </ol>
       ) : (
         <>
           <p className="text-[15px] leading-6 text-mid">{t.tokenHelp}</p>
-          <pre className={`mt-4 ${CODE}`}>{manual}</pre>
+          {/* Shown with line ends and the mark that continues a line; copied as the one line that is. */}
+          <CommandBox className="mt-4" label={t.runCommand} lines={manual} copy={manual.replaceAll('\\\n', '')} />
         </>
       )}
-      <div className="mt-1 flex items-center justify-between">
-        {way === 'install' ? <CopyButton text={token} label={t.copyToken} /> : <CopyButton text={manual.replaceAll('\\\n', '')} label={t.copyCommand} />}
+      <div className="mt-6 flex justify-end">
         <Button size="sm" onClick={onDone}>
           {t.done}
         </Button>

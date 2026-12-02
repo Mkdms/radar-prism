@@ -17,13 +17,21 @@
 // a container. Its own kernel, its own systemd as the first process, SELinux
 // enforcing. Emulated in software, so booting takes minutes.
 //
+// The agent is installed with the lines the panel gives to paste, as the panel writes them
+// (web/src/lib/install.ts): each system checks the installer's signature with its own openssl
+// before running it. The container images are the systems' smallest, and several come without
+// the openssl command, so it is added to them here; the whole machines are the systems as they
+// are installed, and are used as they come.
+//
 // What none of this shows: a panel reached over https.
 import { spawn, spawnSync } from 'node:child_process';
-import { createHmac } from 'node:crypto';
+import { createHmac, createPrivateKey } from 'node:crypto';
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { KEY_LINE, SETUP, verifiedLines } from '../../web/src/lib/install.ts';
+import { newKey, publicLine } from '../signing.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '..', '..');
@@ -37,8 +45,11 @@ const INSIDE = 'http://127.0.0.1:8787';
 const PASSWORD = 'correct horse battery staple';
 
 const apt = (image) =>
-  `FROM ${image}\nRUN apt-get update -qq && apt-get install -y -qq --no-install-recommends systemd systemd-sysv curl ca-certificates procps >/dev/null && rm -rf /var/lib/apt/lists/*\nCMD ["/sbin/init"]\n`;
-const dnf = (image) => `FROM ${image}\nRUN dnf -y -q install systemd procps-ng shadow-utils >/dev/null && dnf clean all >/dev/null\nCMD ["/usr/sbin/init"]\n`;
+  `FROM ${image}\nRUN apt-get update -qq && apt-get install -y -qq --no-install-recommends systemd systemd-sysv curl ca-certificates openssl procps >/dev/null && rm -rf /var/lib/apt/lists/*\nCMD ["/sbin/init"]\n`;
+const dnf = (image) => `FROM ${image}\nRUN dnf -y -q install systemd procps-ng shadow-utils openssl >/dev/null && dnf clean all >/dev/null\nCMD ["/usr/sbin/init"]\n`;
+// CentOS 7 is past its end of life, and its packages have moved to the archive.
+const CENTOS7 =
+  'FROM centos:7\nRUN sed -i -e "s|^mirrorlist=|#mirrorlist=|" -e "s|^#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|" /etc/yum.repos.d/CentOS-Base.repo && yum -y -q install openssl >/dev/null && yum clean all >/dev/null\nCMD ["sleep", "infinity"]\n';
 // Where the whole machines run: QEMU, the tool that writes first-boot settings, and ssh.
 const VM_HOST =
   'FROM debian:12\nRUN apt-get update -qq && apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils genisoimage openssh-client curl ca-certificates >/dev/null && rm -rf /var/lib/apt/lists/*\nCMD ["sleep", "infinity"]\n';
@@ -51,7 +62,7 @@ const SYSTEMS = [
   { key: 'alma9', arch: 'amd64', file: dnf('almalinux:9') },
   { key: 'alma8', arch: 'amd64', file: dnf('almalinux:8') },
   { key: 'centos-stream9', arch: 'amd64', file: dnf('quay.io/centos/centos:stream9') },
-  { key: 'centos7', arch: 'amd64', file: 'FROM centos:7\nCMD ["sleep", "infinity"]\n', stub: true },
+  { key: 'centos7', arch: 'amd64', file: CENTOS7, stub: true },
   { key: 'debian12', arch: 'amd64', file: apt('debian:12') },
   { key: 'ubuntu2404', arch: 'amd64', file: apt('ubuntu:24.04') },
   // systemd 237: older than the system call group the service file names on newer systems.
@@ -119,6 +130,10 @@ function totp(secret) {
 }
 
 let cookie = '';
+// The key the panel's installer is signed with, as the panel serves it. Read once the panel is up.
+let releaseKey = '';
+// The panel's own lines, for a system that is root already, with what the installer is to find in its environment.
+const pasted = (key, env = '') => verifiedLines(INSIDE, key).replace('sudo sh', `${env}sh`);
 async function api(method, path, body) {
   const headers = { Origin: ORIGIN };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -228,19 +243,29 @@ async function runSystem(sys) {
       const forward = docker(['run', '-d', '--name', name + '-fwd', '--network', `container:${name}`, 'alpine/socat', 'TCP-LISTEN:8787,bind=127.0.0.1,fork,reuseaddr', `TCP:host.docker.internal:${PORT}`]);
       check('the forwarder to the panel starts', forward.code === 0, forward.all);
     }
-    const reach = await until(async () => inside(name, `curl -fsS -o /dev/null ${INSIDE}/install.sh && echo ok`).out.endsWith('ok'), 30_000);
-    if (!check('the system reaches the panel', !!reach, inside(name, `curl -fsS -o /dev/null ${INSIDE}/install.sh 2>&1; true`).all)) return done({ version });
+    const reach = await until(async () => inside(name, `curl -fsS -o /dev/null ${INSIDE}/agent/install.sh && echo ok`).out.endsWith('ok'), 30_000);
+    if (!check('the system reaches the panel', !!reach, inside(name, `curl -fsS -o /dev/null ${INSIDE}/agent/install.sh 2>&1; true`).all)) return done({ version });
+    const tool = inside(name, 'openssl version').out;
+    if (!check('the system has the openssl command, which checks the installer', /SSL/.test(tool), tool)) return done({ version });
+    notes.push(`checks signatures with ${tool.replace(/\s*\(.*/, '')}`);
 
     const made = await api('POST', '/api/servers', { name: sys.key, group: 'install test' });
     const { id, token } = made.data ?? {};
     if (!check('the panel issues a token', made.status === 201 && !!token, made.status)) return done({ version });
 
-    // The documented command, with the token in the environment because there is no terminal here.
-    const install = inside(name, `curl -fsSL ${INSIDE}/install.sh | PRISM_TOKEN='${token}' sh -s -- ${INSIDE}`, { timeout: 300_000 });
-    if (!check('the installer finishes', install.code === 0 && /installed and running/.test(install.out), install.all)) return done({ version });
+    // The same lines with a key that did not sign the installer: this system's openssl has to refuse it, and nothing may run.
+    const forged = inside(name, pasted(publicLine(createPrivateKey(newKey())), `PRISM_TOKEN='${token}' `), { timeout: 300_000 });
+    const untouched = inside(name, `ls -d /etc/radar-prism /usr/local/bin/prism-agent ${SETUP} 2>/dev/null; true`).out;
+    check('an installer that the key in the pasted lines did not sign is not run', forged.code !== 0 && !/Downloading/.test(forged.all) && untouched === '', forged.all + untouched);
 
-    const files = inside(name, `stat -c '%a %U:%G' /etc/radar-prism /etc/radar-prism/token /etc/radar-prism/agent.env /usr/local/bin/prism-agent | tr '\\n' ' '`).out;
-    check('files have the intended owners and modes', files === '750 root:prism-agent 640 root:prism-agent 640 root:prism-agent 755 root:root', files);
+    // The lines the panel gives, with the token in the environment because there is no terminal here.
+    const install = inside(name, pasted(releaseKey, `PRISM_TOKEN='${token}' `), { timeout: 300_000 });
+    if (!check('the installer is checked against the release key, runs and finishes', install.code === 0 && /Verified OK/.test(install.all) && /installed and running/.test(install.out), install.all)) return done({ version });
+
+    const files = inside(name, `stat -c '%a %U:%G' /etc/radar-prism /etc/radar-prism/token /etc/radar-prism/agent.env /usr/local/bin/prism-agent /etc/radar-prism/release.pub ${SETUP} | tr '\\n' ' '`).out;
+    check('files have the intended owners and modes', files === '750 root:prism-agent 640 root:prism-agent 640 root:prism-agent 755 root:root 644 root:root 755 root:root', files);
+    const trusted = inside(name, 'cat /etc/radar-prism/release.pub').out;
+    check('the release key is kept on the system, for updates to be checked with', trusted === releaseKey, trusted);
     const account = inside(name, `getent passwd prism-agent | cut -d: -f7; su -s /bin/sh nobody -c 'cat /etc/radar-prism/token' >/dev/null 2>&1 && echo LEAK || echo closed`).out;
     check('the account has no login shell, and others cannot read the token', /(nologin|false)\s+closed$/.test(account), account);
 
@@ -349,9 +374,14 @@ async function runSystem(sys) {
       check('the service stays up without restarting', steady[0] === 'active' && (steady[1] ?? '0') === '0', steady.join(' '));
     }
 
-    const again = inside(name, `curl -fsSL ${INSIDE}/install.sh | sh -s -- ${INSIDE}`, { timeout: 300_000 });
+    // The panel offers what is installed, so an update has nothing to put in place. It still fetches the
+    // installer and checks it with the key kept on the system, which is the part that differs between systems.
+    const update = inside(name, `${SETUP} update`, { timeout: 300_000 });
+    check('an update checks what the panel offers with the key kept here, and finds nothing newer', update.code === 0 && /already at version/.test(update.out), update.all);
+    // Installing over an agent that is there is what a newer installer does on an update, and what brings an agent from before 0.2.8 up.
+    const again = inside(name, pasted(releaseKey), { timeout: 300_000 });
     const kept = inside(name, 'cat /etc/radar-prism/token').out === token;
-    check('running the installer again keeps the token', again.code === 0 && /Keeping the token/.test(again.out) && kept, again.all);
+    check('installing again keeps the token', again.code === 0 && /Keeping the token/.test(again.out) && kept, again.all);
     if (!sys.stub) {
       const back = await until(async () => inside(name, 'systemctl is-active prism-agent').out === 'active' && (await serverState(id))?.online, 60_000);
       check('the service is back after the update', !!back);
@@ -373,9 +403,9 @@ async function runSystem(sys) {
       }
     }
 
-    const removed = inside(name, `curl -fsSL ${INSIDE}/install.sh | sh -s -- uninstall`, { timeout: 120_000 });
+    const removed = inside(name, `${SETUP} uninstall`, { timeout: 120_000 });
     if (sys.stub) inside(name, 'pkill -x prism-agent || true');
-    const left = inside(name, 'ls -d /etc/radar-prism /usr/local/bin/prism-agent* /etc/systemd/system/prism-agent.service* /etc/systemd/system/*/prism-agent.service 2>/dev/null; id prism-agent 2>/dev/null; getent group prism-agent; pgrep -x prism-agent; true').out;
+    const left = inside(name, 'ls -d /etc/radar-prism /usr/local/bin/prism-agent* /usr/local/sbin/prism-agent* /etc/systemd/system/prism-agent.service* /etc/systemd/system/*/prism-agent.service 2>/dev/null; id prism-agent 2>/dev/null; getent group prism-agent; pgrep -x prism-agent; true').out;
     check('uninstall removes the service, the files and the account', removed.code === 0 && left === '', left || removed.all);
     if (!sys.stub) {
       const known = inside(name, "systemctl list-unit-files --no-legend 'prism-agent*'; systemctl list-units --all --no-legend 'prism-agent*'; true").out;
@@ -391,7 +421,7 @@ async function runSystem(sys) {
 }
 
 async function main() {
-  if (!existsSync(join(root, 'web', 'dist', 'agent', 'SHA256SUMS')) || !existsSync(join(root, 'web', 'dist', 'install.sh'))) {
+  if (!existsSync(join(root, 'web', 'dist', 'agent', 'install.sh.sig')) || !existsSync(join(root, 'web', 'dist', 'agent', 'release.pub'))) {
     console.error('web/dist has no installer or agent builds. Run "pnpm build" first.');
     process.exit(1);
   }
@@ -447,6 +477,8 @@ async function main() {
     r = await api('POST', '/api/setup/finish', { token: setupToken, code: totp(r.data.secret) });
     if (r.status !== 200) throw new Error('panel sign-up failed: ' + r.status);
     cookie = r.setCookie.split(';')[0];
+    releaseKey = (await (await fetch(ORIGIN + '/agent/release.pub')).text()).trim();
+    if (!KEY_LINE.test(releaseKey)) throw new Error('the panel does not serve the key its installer is signed with: ' + releaseKey.slice(0, 80));
 
     for (const sys of systems) {
       try {

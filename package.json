@@ -1,6 +1,6 @@
 {
   "name": "radar-prism",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "private": true,
   "license": "MIT",
   "packageManager": "pnpm@12.11.2",
@@ -21,7 +21,10 @@
     "test:tunnel": "pnpm --filter radar-prism-worker test:tunnel",
     "test:install": "node scripts/install-test/run.mjs",
     "test:systems": "node scripts/install-test/systems.mjs",
-    "cf:deploy": "node scripts/deploy.mjs"
+    "cf:deploy": "node scripts/deploy.mjs",
+    "release:key": "node scripts/release.mjs key",
+    "release:sign": "node scripts/release.mjs sign",
+    "release:pin": "node scripts/release.mjs pin"
   },
   "devDependencies": {
     "@ip-location-db/geo-whois-asn-country": "^2.3.2026061719",

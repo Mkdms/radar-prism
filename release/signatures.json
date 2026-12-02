@@ -1,0 +1,14 @@
+{
+  "version": "0.2.8",
+  "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOJjODS3Tsi/Vtlocv0T7+/HK9qA63aWt6jZw7MivQyBkbm4fkcormEvbGpH48EMuFOB77JBFEs/ywP7fQxCq/Q==",
+  "files": {
+    "install.sh": {
+      "sha256": "fff235250595f75891e1622e1f5179696f7a6e94267c49780f4bd16e04a546ae",
+      "signature": "MEUCIQCQ6JqImlb6R6qUtO+JZ7TbzYd5n60RRWn+ymzSEJBtgAIgXG/Gf82QkXa6o+sxrr2UFtijAc5fOUISmn9vaQl4aEs="
+    },
+    "SHA256SUMS": {
+      "sha256": "7f00cdefc07ea070c613821a5047c626db3fc9eb80ac39d1329bab1c0cc5f0ba",
+      "signature": "MEYCIQDQEYkee7oc5rOuKljPc1TK10iSpuEPuClCG4GLEkdaEgIhALJGcHMJQKa7uOWGp+w+o3O5UuPU1rNiwfcpjwVNgyDi"
+    }
+  }
+}

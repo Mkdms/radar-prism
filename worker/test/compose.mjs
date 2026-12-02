@@ -21,6 +21,7 @@ import { connect } from 'node:tls';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as OTPAuth from 'otpauth';
+import { SIGNED, readRelease, sha256, verify } from '../../scripts/signing.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const root = resolve(dirname(self), '..', '..');
@@ -33,6 +34,16 @@ const OWN_PORT = process.argv.includes('--port') || process.env.PRISM_COMPOSE_PO
 const ORIGIN = `https://localhost:${HTTPS}`;
 const PASSWORD = 'correct horse battery staple';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Whether the agent last built here is byte for byte the one the release's signatures were made for. */
+function isRelease() {
+  try {
+    const kept = readRelease();
+    return !!kept && SIGNED.every((name) => kept.files[name]?.sha256 === sha256(readFileSync(join(root, 'web', 'public', 'agent', name))));
+  } catch {
+    return false;
+  }
+}
 
 // Git Bash on Windows rewrites arguments that look like paths; Docker needs them as they are.
 const env = { ...process.env, MSYS_NO_PATHCONV: '1' };
@@ -47,8 +58,12 @@ if (process.env.PRISM_COMPOSE_DIR) {
 /** Starts the stack, runs the checks in a second process that trusts Caddy's certificate, and takes the stack down. */
 async function run() {
   if (!process.argv.includes('--no-build')) {
-    console.log('building the image');
-    execFileSync('docker', ['build', '--tag', IMAGE, root], { env, stdio: ['ignore', 'ignore', 'inherit'] });
+    // When this working copy is the release that release/signatures.json signs, the image is built the way a
+    // release is: the build inside it, on Linux, has to come out as the same files, or it stops. Otherwise the
+    // image signs with a key of its own, thrown away with the build.
+    const strict = isRelease();
+    console.log(strict ? 'building the image as a release: its agent must be the one that was signed' : 'building the image, signed with a key made for this build');
+    execFileSync('docker', ['build', '--build-arg', `PRISM_RELEASE=${strict ? 1 : 0}`, '--tag', IMAGE, root], { env, stdio: ['ignore', 'ignore', 'inherit'] });
   }
   const dir = mkdtempSync(join(tmpdir(), 'radar-prism-compose-'));
   const ca = join(dir, 'caddy-root.crt');
@@ -212,8 +227,23 @@ async function checks(dir) {
   const sums = await (await fetch(ORIGIN + '/agent/SHA256SUMS')).text();
   const sum = createHash('sha256').update(binary).digest('hex');
   check('the panel hands out the agent, and its checksum matches', binary.length > 1_000_000 && sums.includes(`${sum}  ${name}`), [binary.length, sums]);
-  const installer = await (await fetch(ORIGIN + '/install.sh')).text();
-  check('and the install script', installer.startsWith('#!/bin/sh'), installer.slice(0, 20));
+  const bytes = async (path) => Buffer.from(await (await fetch(ORIGIN + path)).arrayBuffer());
+  const installer = await bytes('/agent/install.sh');
+  const signer = (await bytes('/agent/release.pub')).toString().trim();
+  check(
+    'and the installer, with a signature that the key served beside it checks',
+    installer.toString().startsWith('#!/bin/sh') && verify(installer, await bytes('/agent/install.sh.sig'), signer) && verify(Buffer.from(sums), await bytes('/agent/SHA256SUMS.sig'), signer),
+    [installer.toString().slice(0, 20), signer],
+  );
+  check('the installer names the checksum of the agent, so its signature covers the agent too', installer.toString().includes(`SUM_${arch}='${sum}'`), sum);
+  const kept = readRelease();
+  if (kept && SIGNED.every((name) => kept.files[name]?.sha256 === sha256(name === 'install.sh' ? installer : Buffer.from(sums)))) {
+    check('built inside the image, they are the files the release signed, under the release key', signer === kept.key, signer);
+  } else {
+    console.log('  note  this image is not the signed release: its installer is signed with a key made for the build');
+  }
+  const old = await (await fetch(ORIGIN + '/install.sh')).text();
+  check('the address the installer used to be at now only says where it went', old.includes('nothing was changed on this machine') && !old.includes('systemctl'), old.slice(0, 80));
 
   // The agent runs in Caddy's network namespace, where "localhost" is Caddy itself, and is told to trust Caddy's certificate.
   const caddy = compose('ps', '--quiet', 'caddy').trim();

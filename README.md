@@ -122,22 +122,32 @@ docker compose up -d
 docker compose exec panel setup-key
 ```
 
-最后一条命令打印**初始化口令**。打开 `https://你的域名`，输入口令，设置密码和两步验证。
+最后一条命令打印**初始化口令**。打开 `https://你的域名`，输入口令，设置密码和两步验证。compose 文件里的镜像写的是版本号加 digest，运行的东西不会自己变，更新方法见[日常维护](#日常维护)。
 
 ## 添加服务器
 
-被监控的服务器需要 Linux 和 systemd，amd64 或 arm64。
+被监控的服务器需要 Linux 和 systemd，amd64 或 arm64，以及 `curl` 和 `openssl` 两个命令（常见系统都自带）。
 
 1. 在面板右上角点**添加服务器**，填名称。地区和分类可以不填，流量额度和到期日也可以以后再补。
-2. 面板给出一条安装命令和一个 Token。在那台服务器上运行命令：
+2. 面板给出安装命令和一个 Token。点命令框右上角的"复制"，粘贴到那台服务器上运行。命令长这样（复制出来的是连成一行的同一条命令）：
 
    ```sh
-   curl -fsSL https://你的面板域名/install.sh | sudo sh -s -- https://你的面板域名
+   (cd "$(mktemp -d)" &&
+     curl -fsSLO https://你的面板域名/agent/install.sh -O https://你的面板域名/agent/install.sh.sig &&
+     echo <发布公钥> | base64 -d > install.key &&
+     openssl dgst -sha256 -verify install.key -keyform DER -signature install.sh.sig install.sh &&
+     sudo sh install.sh https://你的面板域名 install.key)
    ```
 
 3. 按提示粘贴 Token（输入不回显，不进命令历史）。几秒后服务器出现在面板上。
 
-安装脚本做四件事：从你的面板下载对应架构的 Agent 并核对 SHA-256；创建没有登录权限的专用账号；把 Token 存成只有 root 和该账号可读的文件；安装并启动 systemd 服务。Agent 从不以 root 身份运行。
+这条命令先下载安装脚本和它的签名，用命令里的**发布公钥**验签，通过了才以 root 运行。签名用的私钥不在面板上，所以面板即使被人控制，也换不掉安装脚本和 Agent。官方版本的发布公钥是下面这一行，面板给出的命令里应当是同一串（改了代码自己部署的面板用的是自己的密钥，见[二次开发](docs/development.md#二次开发)）：
+
+```
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOJjODS3Tsi/Vtlocv0T7+/HK9qA63aWt6jZw7MivQyBkbm4fkcormEvbGpH48EMuFOB77JBFEs/ywP7fQxCq/Q==
+```
+
+安装脚本做的事：核对 Agent 的 SHA-256（写在脚本里，受签名保护）；创建没有登录权限的专用账号；把 Token 存成只有 root 和该账号可读的文件；安装并启动 systemd 服务。Agent 从不以 root 身份运行。
 
 实测过的系统：Debian 12、Ubuntu 18.04 和 24.04、Rocky Linux 8 和 9、AlmaLinux 8 和 9、CentOS Stream 9、CentOS 7。各系统上沙箱的差别、手动运行、上报间隔等见 [docs/agent.md](docs/agent.md)。
 
@@ -147,19 +157,20 @@ docker compose exec panel setup-key
 
 | | 面板在 Cloudflare 上 | 面板在自己的 VPS 上 |
 |---|---|---|
-| **更新面板** | 在你自己的电脑上，进入部署时克隆的 `radar-prism` 目录，运行 `git pull && pnpm install && pnpm cf:deploy` | 在面板服务器上，进入 `/opt/radar-prism` 目录，运行 `docker compose pull && docker compose up -d` |
-| **更新 Agent** | 在被监控的那台服务器上，再运行一次安装命令。面板会在有新版本时提示，不会自动更新 | 同左 |
+| **更新面板** | 在你自己的电脑上，进入部署时克隆的 `radar-prism` 目录，运行 `git fetch --tags && git checkout v<新版本号> && pnpm install --frozen-lockfile && pnpm cf:deploy` | 在面板服务器上，进入 `/opt/radar-prism` 目录，重新下载部署时用的那个 compose 文件，再运行 `docker compose up -d`。见[更新](docs/self-hosting.md#更新) |
+| **更新 Agent** | 在被监控的那台服务器上，运行 `sudo /usr/local/sbin/prism-agent-setup update`。面板会在有新版本时提示，不会自动更新。0.2.8 之前装的 Agent，第一次更新用面板给出的安装命令，Token 和设置会保留 | 同左 |
 | **备份** | 在面板里：设置 → 备份，导出服务器列表和设置（不含账号和历史曲线） | 同左；或者打包整个数据卷，连账号和历史一起，见[备份和搬家](docs/self-hosting.md#备份和搬家) |
-| **卸载 Agent** | 在被监控的那台服务器上，运行 `curl -fsSL https://你的面板域名/install.sh \| sudo sh -s -- uninstall` | 同左 |
+| **卸载 Agent** | 在被监控的那台服务器上，运行 `sudo /usr/local/sbin/prism-agent-setup uninstall`。不需要面板还在 | 同左 |
 | **删除面板** | 在你自己的电脑上，`radar-prism` 目录里，运行 `pnpm --filter radar-prism-worker exec wrangler delete` | 在面板服务器上，`/opt/radar-prism` 目录里，运行 `docker compose down --volumes` |
 
-删除面板会连同全部数据一起删掉，无法恢复。删之前先卸载各台服务器上的 Agent，因为卸载脚本是从面板下载的。
+删除面板会连同全部数据一起删掉，无法恢复。各台服务器上的 Agent 不会跟着消失，要到每台服务器上卸载。
 
 ## 安全
 
 - **Agent**：不监听端口，不接受命令，不以 root 运行，不自动更新。面板被攻破不等于服务器被攻破。
 - **面板**：密码用 Argon2id 保存，登录要两步验证并且限速，修改类请求核对来源站点，页面不加载任何外部资源。不登录默认什么都读不到。
-- **剩下的风险**在安装和更新那一刻：安装命令以 root 运行，脚本和 Agent 来自你的面板，所以要保护好能部署面板的账号。
+- **安装和更新**：安装脚本和 Agent 由一把不在面板上的发布私钥签名，服务器在以 root 运行它们之前先验签。更新和卸载是服务器上的本机命令。面板被人控制，也换不掉服务器上要运行的东西。
+- **镜像和构建**：compose 文件里的镜像按 digest（内容的指纹）锁定，不用会变的 `latest`；构建镜像用的基础镜像和 GitHub 上的构建步骤同样按内容锁定。
 - 这个项目没有经过第三方安全审计。
 
 每一条的细节见[安全边界](docs/security.md)。
@@ -173,7 +184,7 @@ docker compose exec panel setup-key
 - [漏洞订阅](docs/cve.md)：三个数据源、合并和折叠、推送、许可
 - [安全边界](docs/security.md)：Agent 和面板各自的边界，剩下的风险
 - [常见问题](docs/faq.md)：排错、资源占用、服务器的地区怎么确定
-- [本机开发](docs/development.md)：目录结构、运行和测试
+- [本机开发](docs/development.md)：目录结构、运行和测试、二次开发时怎么签名
 
 ## 路线图
 

@@ -3,6 +3,8 @@ dist/
 web/public/agent/
 .wrangler/
 .dev.vars
+# A signing key does not belong in here. Should one be put here by mistake, it is at least not committed.
+*.pem
 *.env
 .playwright-mcp/
 worker/worker-configuration.d.ts

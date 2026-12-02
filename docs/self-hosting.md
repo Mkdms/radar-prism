@@ -90,7 +90,7 @@ DNS 托管在 Cloudflare 时有三种接法，都能用，自己选：
 
 **Cloudflare Tunnel**：见下一节。没有上面两点顾虑，因为隧道是进入面板的唯一通道，Cloudflare 报告的访问者地址无法伪造。
 
-三种接法都要注意：**不要让 Cloudflare 的验证页挡住 Agent**。Agent 和安装命令不是浏览器，过不了验证。对面板域名开"Under Attack 模式"，或者有质询规则、机器人防护拦到 `/agent/ws`、`/agent/*`、`/install.sh`，表现是服务器全部显示离线、安装命令下载到的是一个网页。普通的代理和 DDoS 防护不影响。Bot Fight Mode 会不会拦 Agent 没有测过。
+三种接法都要注意：**不要让 Cloudflare 的验证页挡住 Agent**。Agent 和安装命令不是浏览器，过不了验证。对面板域名开"Under Attack 模式"，或者有质询规则、机器人防护拦到 `/agent/*`（Agent 的上报入口、安装脚本和程序文件都在这下面），表现是服务器全部显示离线、安装命令在验签那一步失败。普通的代理和 DDoS 防护不影响。Bot Fight Mode 会不会拦 Agent 没有测过。
 
 ## 用 Cloudflare Tunnel
 
@@ -191,7 +191,9 @@ DNS 托管在 Cloudflare 时有三种接法，都能用，自己选：
 | 容器 | 镜像 | 做什么 |
 |---|---|---|
 | `panel` | `ghcr.io/mkdms/radar-prism` | 面板本身。以普通账号（uid 10001）运行，只说 HTTP，不对外开放端口 |
-| `caddy` | `caddy:2` | 对外的 80 和 443 端口。自动申请和续期证书，压缩，把请求转给面板，并告诉面板访问者的地址 |
+| `caddy` | `caddy` | 对外的 80 和 443 端口。自动申请和续期证书，压缩，把请求转给面板，并告诉面板访问者的地址 |
+
+两个镜像在 compose 文件里都写成"版本号加 digest"。digest 是镜像内容的指纹：标签可以被改指到别的内容上，指纹不能，所以服务器上运行的东西不会自己变。
 
 数据在两个 Docker 卷里：
 
@@ -204,15 +206,29 @@ DNS 托管在 Cloudflare 时有三种接法，都能用，自己选：
 
 ## 更新
 
+镜像是按 digest 锁定的，所以 `docker compose pull` 拉不到新东西：更新就是把 compose 文件里的那一行换成新版本的。每次发布后，仓库里的 compose 文件会改成新版本的那一行，重新下载部署时用的那个文件，再启动：
+
 ```sh
 cd /opt/radar-prism
-docker compose pull
+curl -fsSLO https://raw.githubusercontent.com/Mkdms/radar-prism/main/selfhost/compose.yaml
 docker compose up -d
 ```
 
-数据和密钥都在卷里，不受影响。Agent 有新版本时，面板会在服务器页面提示，到那台服务器上再运行一次安装命令即可。
+用的是 Tunnel 或换端口那两种的，下载的是 `compose.tunnel.yaml` 或 `compose.port.yaml`，命令在各自的步骤里。自己改过 compose 文件、不想被覆盖的话，把新版本的那一行写进 `.env`，它优先于文件里的：
 
-想固定在某个版本，在 `.env` 里加一行，例如 `PRISM_IMAGE=ghcr.io/mkdms/radar-prism:0.2.7`。
+```
+PRISM_IMAGE=ghcr.io/mkdms/radar-prism:0.2.7@sha256:53c199ec4df469a9d8d39bbdbdcb8d67106ad5ea9dcc111f8267bc9b297ce1c6
+```
+
+上面是当前版本的那一行，仓库里 `selfhost/compose.yaml` 写的也是它。数据和密钥都在卷里，不受影响。Agent 有新版本时，面板会在服务器页面提示，到那台服务器上运行 `sudo /usr/local/sbin/prism-agent-setup update`，见 [Agent 文档](agent.md#更新和卸载)。
+
+**从 0.2.7 及更早的版本升级**：那时的 compose 文件写的是 `latest`。按上面的方法重新下载一次，之后镜像就是锁定的了。
+
+0.2.8 起的镜像带一份 GitHub 签发的来源证明，想核对镜像出自这个仓库的哪次提交：
+
+```sh
+gh attestation verify oci://ghcr.io/mkdms/radar-prism@sha256:<digest> --repo Mkdms/radar-prism
+```
 
 ## 备份和搬家
 
@@ -287,7 +303,7 @@ cd / && rm -r /opt/radar-prism
 ```yaml
 services:
   panel:
-    image: ghcr.io/mkdms/radar-prism:latest
+    image: ghcr.io/mkdms/radar-prism:0.2.7@sha256:53c199ec4df469a9d8d39bbdbdcb8d67106ad5ea9dcc111f8267bc9b297ce1c6
     restart: unless-stopped
     init: true
     ports:
@@ -331,14 +347,14 @@ location / {
 不想用现成的镜像，可以自己构建，大约几分钟。构建比运行吃内存得多，小内存的 VPS 上可能构建不动（下限没有测过），可以在自己的电脑上构建：
 
 ```sh
-git clone https://github.com/Mkdms/radar-prism.git
+git clone --branch v0.2.8 https://github.com/Mkdms/radar-prism.git
 cd radar-prism
 docker build -t radar-prism .
 ```
 
-然后在 `/opt/radar-prism/.env` 里加一行 `PRISM_IMAGE=radar-prism`，再 `docker compose up -d`。
+`v0.2.8` 是发布标签，[标签页](https://github.com/Mkdms/radar-prism/tags)能看到有没有更新的。然后在 `/opt/radar-prism/.env` 里加一行 `PRISM_IMAGE=radar-prism`，再 `docker compose up -d`。
 
-镜像里的所有东西都是这一步从源码构建的：Agent（Go）、页面（Vite）、面板代码。workerd 的版本由 `pnpm-lock.yaml` 固定。
+镜像里的所有东西都是这一步从源码构建的：Agent（Go）、页面（Vite）、面板代码。workerd 的版本由 `pnpm-lock.yaml` 固定，基础镜像按 digest 固定。构建时会核对：构建出的 Agent 和安装脚本必须和这个版本的发布签名对得上，对不上就停下。在发布标签上构建一定对得上，因为 Agent 的构建是可重现的；改过代码自己构建的，见[二次开发](development.md#二次开发)。
 
 ## 测过什么，没测过什么
 
@@ -351,6 +367,7 @@ docker build -t radar-prism .
 - 用 `compose.tunnel.yaml` 启动，经 Cloudflare 的临时隧道完成初始化、登录、Agent 接入和重启；Agent 的国家在没有手选的情况下被识别出来。
 - 按来源地址识别国家（IPv4 和 IPv6）、Cloudflare 报告的国家优先、内网地址不查、伪造在前面的地址不起作用。
 - amd64 镜像的完整流程；arm64 镜像在模拟器里能启动并应答。
+- 镜像按发布的方式构建：容器里重新构建出的 Agent 和安装脚本，与在另一台机器（Windows）上签名的文件逐字节相同，面板发出的安装脚本带着发布签名，用发布公钥能验过。
 
 没测过：
 

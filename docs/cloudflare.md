@@ -22,10 +22,12 @@
 1. 取代码，装依赖：
 
    ```sh
-   git clone https://github.com/Mkdms/radar-prism.git
+   git clone --branch v0.2.8 https://github.com/Mkdms/radar-prism.git
    cd radar-prism
-   pnpm install
+   pnpm install --frozen-lockfile
    ```
+
+   `v0.2.8` 是发布标签：部署的是一个固定的版本，而不是还在变的开发分支。[标签页](https://github.com/Mkdms/radar-prism/tags)能看到有没有更新的。
 
 2. 打开 `worker/wrangler.jsonc`，把 `prism.example.com` 换成你要用的域名（比如 `prism.你的域名.com`，不用事先建 DNS 记录）。
 
@@ -41,13 +43,15 @@
    pnpm cf:deploy
    ```
 
-   它依次做安全检查、构建、上传。Go 不在 PATH 上时，前面加 `GO=<go 可执行文件的完整路径>`。结束时会打印一串**初始化口令**，只显示这一次。
+   它依次做构建、安全检查、上传。Go 不在 PATH 上时，前面加 `GO=<go 可执行文件的完整路径>`。结束时会打印一串**初始化口令**，只显示这一次。
+
+   构建时会核对：构建出的 Agent 和安装脚本必须和这个版本的发布签名对得上，对不上就停下，不会上传。在发布标签上构建一定对得上（Agent 的构建是可重现的，用的 Go 版本由构建脚本固定）。改过代码自己部署的，见[二次开发](development.md#二次开发)。
 
 5. 打开你的域名，输入初始化口令，设置密码和两步验证。
 
-6. 给 Cloudflare 账号本身也开两步验证：能改这个 Worker 的人，就能换掉安装脚本。
+6. 给 Cloudflare 账号本身也开两步验证：能改这个 Worker 的人，能看到面板里的全部数据，也能换掉面板的页面。安装脚本和 Agent 带签名，他换不掉，见[安全边界](security.md)。
 
-`pnpm cf:deploy --dry-run` 只演练不上传，`--skip-checks` 跳过安全检查。
+`pnpm cf:deploy --dry-run` 只演练不上传，`--skip-checks` 跳过安全检查。当前目录不在某个发布标签上时它会拒绝发布；确实要发布一个不是发布版本的提交，加 `--untagged`。
 
 ## 初始化口令从哪来
 
@@ -63,18 +67,19 @@ cd worker
 pnpm exec wrangler secret put SETUP_TOKEN   # 自己定的随机字符，至少 24 位
 pnpm exec wrangler secret put APP_SECRET    # 下面这条命令的输出
 node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
-cd .. && pnpm check:security && pnpm build && pnpm --filter radar-prism-worker run deploy
+cd .. && PRISM_RELEASE=1 pnpm build && pnpm check:security && pnpm --filter radar-prism-worker run deploy
 ```
 
 ## 更新
 
 ```sh
-git pull
-pnpm install
+git fetch --tags
+git checkout v<新版本号>
+pnpm install --frozen-lockfile
 pnpm cf:deploy
 ```
 
-两个密钥保持不变，面板里的数据不受影响。Agent 有新版本时，面板会在服务器页面提示，到那台服务器上再运行一次安装命令即可。
+两个密钥保持不变，面板里的数据不受影响。Agent 有新版本时，面板会在服务器页面提示，到那台服务器上运行 `sudo /usr/local/sbin/prism-agent-setup update`，见 [Agent 文档](agent.md#更新和卸载)。
 
 ## 额度
 
@@ -101,7 +106,7 @@ pnpm cf:deploy
 
 ## 不要让验证页挡住 Agent
 
-面板的域名走的是 Cloudflare 的网络，域名上的安全设置对它同样生效。Agent 和安装命令不是浏览器，过不了 Cloudflare 的验证页。对这个域名开"Under Attack 模式"，或者有质询规则、机器人防护拦到 `/agent/ws`、`/agent/*`、`/install.sh`，表现是服务器全部显示离线、安装命令下载到的是一个网页。普通的 DDoS 防护不影响。Bot Fight Mode 会不会拦 Agent 没有测过。
+面板的域名走的是 Cloudflare 的网络，域名上的安全设置对它同样生效。Agent 和安装命令不是浏览器，过不了 Cloudflare 的验证页。对这个域名开"Under Attack 模式"，或者有质询规则、机器人防护拦到 `/agent/*`（Agent 的上报入口、安装脚本和程序文件都在这下面），表现是服务器全部显示离线、安装命令在验签那一步失败。普通的 DDoS 防护不影响。Bot Fight Mode 会不会拦 Agent 没有测过。
 
 ## 可选：在登录页前再加一道门
 
@@ -112,7 +117,7 @@ pnpm cf:deploy
 | 应用 | 地址 | 策略 |
 |---|---|---|
 | 面板 | `你的面板域名` | Allow，只包含你自己的邮箱 |
-| Agent 和安装脚本 | `你的面板域名/agent/*` 和 `你的面板域名/install.sh` | Bypass，Everyone |
+| Agent 和安装脚本 | `你的面板域名/agent/*` | Bypass，Everyone |
 
 第二个应用必须有：服务器上的 Agent 和安装命令没法通过 Access 登录。放行的只有 Agent 的上报入口（它自己校验 Token）、安装脚本和 Agent 程序文件。
 
