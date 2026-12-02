@@ -14,6 +14,9 @@ On Cloudflare, `pnpm cf:deploy --new-setup-key` makes another. On your own serve
 **A server has the agent installed but stays offline on the panel.**
 On that server, look at `systemctl status prism-agent` and `journalctl -u prism-agent -n 50`. The usual causes: a mistyped token (replace it from the panel, then run the install command the panel gives on the server again and paste the new one when asked); a panel address that is not `https://`; or a panel reached through Cloudflare with a protection that shows a challenge page (Under Attack mode, challenge rules), which the agent, not being a browser, cannot pass.
 
+**Updating an agent asks for a token, and I do not have one.**
+Press Enter. The question reads `This machine already has an agent token. Press Enter to keep it, or paste a new one...`: the server has a token stored, and Enter keeps it. A token is shown once, when the server is added, and cannot be read from the panel afterwards, nor does it need to be. Only after replacing the token in the panel is there a new one to paste here.
+
 **The install lines say `openssl: command not found`, or `Verification Failure`.**
 The first means the system has no openssl command: install it (`apt install openssl` or `dnf install openssl`) and run the lines again. The second means the signature did not check, and the installer was not run: what was downloaded is not the file the release key signed. The usual cause is a challenge or sign-in page in front of the panel (a Cloudflare challenge, Access), so that what came down is a web page. It can also be that the key in the lines is not the one the panel signs with now, for instance after the panel was deployed again from a build signed with a key of your own: copy the lines from the panel again. If neither is the case, do not work around the check.
 

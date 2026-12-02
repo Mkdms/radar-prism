@@ -347,7 +347,7 @@ location / {
 不想用现成的镜像，可以自己构建，大约几分钟。构建比运行吃内存得多，小内存的 VPS 上可能构建不动（下限没有测过），可以在自己的电脑上构建：
 
 ```sh
-git clone --branch v0.2.8 https://github.com/Mkdms/radar-prism.git
+git clone --branch v0.2.9 https://github.com/Mkdms/radar-prism.git
 cd radar-prism
 docker build -t radar-prism .
 ```

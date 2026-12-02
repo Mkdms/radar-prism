@@ -247,7 +247,7 @@ do_install() {
   if [ -z "$TOKEN" ]; then
     (: </dev/tty >/dev/tty) 2>/dev/null || die "there is no terminal to ask for the token on; set PRISM_TOKEN instead"
     if [ -n "$STORED" ]; then
-      printf 'Paste the agent token from the panel, or press Enter to keep the one stored here (it is not shown): ' >/dev/tty
+      printf 'This machine already has an agent token. Press Enter to keep it, or paste a new one from the panel (it is not shown): ' >/dev/tty
     else
       printf 'Paste the agent token from the panel (it is not shown): ' >/dev/tty
     fi

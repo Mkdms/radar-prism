@@ -38,7 +38,7 @@ On your own computer, with Node 24+, pnpm and Go 1.27+.
 1. Get the code and its dependencies:
 
    ```sh
-   git clone --branch v0.2.8 https://github.com/Mkdms/radar-prism.git
+   git clone --branch v0.2.9 https://github.com/Mkdms/radar-prism.git
    cd radar-prism
    pnpm install --frozen-lockfile
    ```
@@ -201,7 +201,7 @@ The archive holds the panel's secrets. To restore it into an empty volume: `dock
 
 **Your own reverse proxy**, in place of Caddy: publish the panel's port 8787 on `127.0.0.1` only and proxy to it. The proxy must terminate HTTPS, pass `Host` unchanged, set `X-Forwarded-Proto`, append the address it sees to `X-Forwarded-For`, and allow WebSocket upgrades. Never expose port 8787 itself.
 
-**Building the image yourself**: `git clone --branch v0.2.8 https://github.com/Mkdms/radar-prism.git`, run `docker build -t radar-prism .` in it, and add `PRISM_IMAGE=radar-prism` to `.env`. The build stops unless the agent and installer it made are the ones the release signed, which they are when built from a release tag. For source you changed, see below.
+**Building the image yourself**: `git clone --branch v0.2.9 https://github.com/Mkdms/radar-prism.git`, run `docker build -t radar-prism .` in it, and add `PRISM_IMAGE=radar-prism` to `.env`. The build stops unless the agent and installer it made are the ones the release signed, which they are when built from a release tag. For source you changed, see below.
 
 ## Deploying source you changed
 

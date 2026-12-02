@@ -39,8 +39,8 @@ export function VerifiedCommand({ label, args, className }: { label: string; arg
   );
 }
 
-/** One step of the two it takes to connect a server: its number, what to do, and under it what that is done with. */
-function Step({ n, title, children }: { n: number; title: string; children: ReactNode }) {
+/** One step of the few a dialog asks for on a server: its number, what to do, and under it what that is done with. */
+export function Step({ n, title, children }: { n: number; title: string; children: ReactNode }) {
   return (
     <li className="mt-6 first:mt-0">
       <h3 className="flex items-center gap-2 text-[15px] leading-6 font-medium">

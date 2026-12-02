@@ -14,6 +14,9 @@ Cloudflare：运行 `pnpm cf:deploy --new-setup-key` 换一个。VPS：`docker c
 **服务器装了 Agent，面板上一直离线。**
 在那台服务器上看 `systemctl status prism-agent` 和 `journalctl -u prism-agent -n 50`。常见原因：Token 贴错了（在面板里"更换 Token"，然后在服务器上再运行一次面板给出的安装命令，出现提示时粘贴新的）；面板地址不是 `https://`；面板域名走 Cloudflare 而且开了会弹验证页的防护（Under Attack 模式、质询规则），Agent 不是浏览器，过不了验证页。
 
+**更新 Agent 时提示输入 Token，可我不知道 Token 是什么。**
+直接按回车。提示是 `This machine already has an agent token. Press Enter to keep it, or paste a new one...`，意思是这台服务器上已经存着 Token，回车就沿用它。Token 只在添加服务器时显示一次，之后面板里看不到，也不需要去找。只有在面板里换过 Token 的时候，才需要在这里粘贴新的。
+
 **安装命令报 `openssl: command not found`，或者 `Verification Failure`。**
 前一种是系统里没有 openssl 命令，装上再运行：`apt install openssl` 或 `dnf install openssl`。后一种是验签没通过，安装脚本没有被运行：下载到的不是发布私钥签过的那一份。常见原因是面板前面有验证页或登录页（Cloudflare 的质询、Access），下载到的其实是一个网页；也可能是命令里的公钥和面板现在用的不是同一把，比如面板重新部署成了自己签名的版本，这时从面板上重新复制命令。排除这两种之后还验不过，不要绕过它去安装。
 

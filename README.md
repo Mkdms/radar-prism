@@ -158,7 +158,7 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEOJjODS3Tsi/Vtlocv0T7+/HK9qA63aWt6jZw7MivQyBk
 | | 面板在 Cloudflare 上 | 面板在自己的 VPS 上 |
 |---|---|---|
 | **更新面板** | 在你自己的电脑上，进入部署时克隆的 `radar-prism` 目录，运行 `git fetch --tags && git checkout v<新版本号> && pnpm install --frozen-lockfile && pnpm cf:deploy` | 在面板服务器上，进入 `/opt/radar-prism` 目录，重新下载部署时用的那个 compose 文件，再运行 `docker compose up -d`。见[更新](docs/self-hosting.md#更新) |
-| **更新 Agent** | 在被监控的那台服务器上，运行 `sudo /usr/local/sbin/prism-agent-setup update`。面板会在有新版本时提示，不会自动更新。0.2.8 之前装的 Agent，第一次更新用面板给出的安装命令，Token 和设置会保留 | 同左 |
+| **更新 Agent** | 在被监控的那台服务器上，运行 `sudo /usr/local/sbin/prism-agent-setup update`。面板会在有新版本时提示，不会自动更新。0.2.8 之前装的 Agent，第一次更新用面板给出的安装命令，出现 Token 提示时直接按回车，Token 和设置会保留 | 同左 |
 | **备份** | 在面板里：设置 → 备份，导出服务器列表和设置（不含账号和历史曲线） | 同左；或者打包整个数据卷，连账号和历史一起，见[备份和搬家](docs/self-hosting.md#备份和搬家) |
 | **卸载 Agent** | 在被监控的那台服务器上，运行 `sudo /usr/local/sbin/prism-agent-setup uninstall`。不需要面板还在 | 同左 |
 | **删除面板** | 在你自己的电脑上，`radar-prism` 目录里，运行 `pnpm --filter radar-prism-worker exec wrangler delete` | 在面板服务器上，`/opt/radar-prism` 目录里，运行 `docker compose down --volumes` |

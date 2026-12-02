@@ -21,7 +21,7 @@ import { Reading } from '../ui/Reel.tsx';
 import { SampleLine } from '../ui/SampleLine.tsx';
 import { WorldMap } from '../ui/WorldMap.tsx';
 import { Button, FormError, Link, Tab } from '../ui/controls.tsx';
-import { ServerFields, TokenReveal, VerifiedCommand } from './AddServer.tsx';
+import { ServerFields, Step, TokenReveal, VerifiedCommand } from './AddServer.tsx';
 import { PlanSection, draftOf, planOf } from './PlanFields.tsx';
 import { Legend, RenewDialog, daysUntil, describeServer, mapNodes, renewTerm, useTick } from './shared.tsx';
 
@@ -866,11 +866,34 @@ function TokenDialog({ open, server, onClose }: DialogProps) {
  */
 function UpdateDialog({ open, server, onClose }: DialogProps) {
   const t = useT();
-  const local = hasSetup(server.host?.agent);
+  const agent = server.host?.agent;
+  const local = hasSetup(agent);
+  // The page hears from the agent the moment it is back. With the dialog still open then, it has to say
+  // that the update is done: left as it was, it would go on to show how the next update is made, and
+  // read as one more thing to run.
+  const done = !!agent && !olderThan(agent, __AGENT_VERSION__);
   return (
-    <Dialog open={open} onClose={onClose} title={t.updateTitle(serverTitle(server), __AGENT_VERSION__)}>
-      <p className="text-[15px] leading-6 text-mid">{local ? t.updateHelp : t.updateHelpFirst}</p>
-      {local ? <CommandBox className="mt-4" label={t.updateCommand} lines={updateLine} /> : <VerifiedCommand className="mt-4" label={t.updateCommand} />}
+    <Dialog open={open} onClose={onClose} title={done ? t.updatedTitle(serverTitle(server), agent) : t.updateTitle(serverTitle(server), __AGENT_VERSION__)}>
+      {done ? (
+        <p className="text-[15px] leading-6 text-mid">{t.updatedNote}</p>
+      ) : local ? (
+        <>
+          <p className="text-[15px] leading-6 text-mid">{t.updateHelp}</p>
+          <CommandBox className="mt-4" label={t.updateCommand} lines={updateLine} />
+        </>
+      ) : (
+        // Installed over an agent that is there, the installer asks for a token, and the admin has none to hand:
+        // the panel shows a token once, when it is made. So the second step says that nothing is typed there.
+        <ol>
+          <Step n={1} title={t.stepRun}>
+            <p className="mt-1 text-[14px] leading-6 text-pretty whitespace-pre-line text-mid">{t.updateFirstNote}</p>
+            <VerifiedCommand className="mt-3" label={t.updateCommand} />
+          </Step>
+          <Step n={2} title={t.stepEnter}>
+            <p className="mt-1 text-[14px] leading-6 text-pretty text-mid">{t.stepEnterNote}</p>
+          </Step>
+        </ol>
+      )}
       <div className="mt-6 flex justify-end">
         <Button size="sm" onClick={onClose}>
           {t.done}

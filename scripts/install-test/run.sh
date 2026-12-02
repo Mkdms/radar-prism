@@ -286,7 +286,7 @@ if apk add --no-cache util-linux-misc >/dev/null 2>&1 && command -v script >/dev
 
   step "on a terminal, a machine that has a token is asked all the same, and Enter keeps it"
   out="$( (sleep 2; printf '\n') | script -qec "sh $D/install.sh $PANEL $D/install.key" /dev/null | tr -d '\r')"
-  must "it asked, and said what Enter does" has "$out" "press Enter to keep the one stored here"
+  must "it asked, and said what Enter does" has "$out" "already has an agent token. Press Enter to keep it"
   must "it says the token is kept" has "$out" "Keeping the token already stored"
   must "and it is" test "$(cat /etc/radar-prism/token)" = "$TOKEN"
 
