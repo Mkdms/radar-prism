@@ -217,7 +217,7 @@ docker compose up -d
 用的是 Tunnel 或换端口那两种的，下载的是 `compose.tunnel.yaml` 或 `compose.port.yaml`，命令在各自的步骤里。自己改过 compose 文件、不想被覆盖的话，把新版本的那一行写进 `.env`，它优先于文件里的：
 
 ```
-PRISM_IMAGE=ghcr.io/mkdms/radar-prism:0.2.8@sha256:f54ddb5a40c80e51f978a58e50b76f0d9b4e5ef8163947630c66422c1748e245
+PRISM_IMAGE=ghcr.io/mkdms/radar-prism:0.2.9@sha256:178aa5aa82211e7049530b59db745137dc335a246cf6915817d9f57417f3c922
 ```
 
 上面是当前版本的那一行，仓库里 `selfhost/compose.yaml` 写的也是它。数据和密钥都在卷里，不受影响。Agent 有新版本时，面板会在服务器页面提示，到那台服务器上运行 `sudo /usr/local/sbin/prism-agent-setup update`，见 [Agent 文档](agent.md#更新和卸载)。
@@ -303,7 +303,7 @@ cd / && rm -r /opt/radar-prism
 ```yaml
 services:
   panel:
-    image: ghcr.io/mkdms/radar-prism:0.2.8@sha256:f54ddb5a40c80e51f978a58e50b76f0d9b4e5ef8163947630c66422c1748e245
+    image: ghcr.io/mkdms/radar-prism:0.2.9@sha256:178aa5aa82211e7049530b59db745137dc335a246cf6915817d9f57417f3c922
     restart: unless-stopped
     init: true
     ports:
