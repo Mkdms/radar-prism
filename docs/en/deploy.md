@@ -180,7 +180,7 @@ Whichever way the panel is reached through Cloudflare, keep challenge pages (Und
 **Updating.** The compose files name the panel's image by version and digest. A digest is the fingerprint of the image's contents, so what runs on the server never changes by itself, and `docker compose pull` finds nothing new. After each release the compose files in the repository name the new image: download the one you deployed with again, then `docker compose up -d`. If you changed your compose file and want to keep it, put the new line in `.env` instead, where it wins over the file:
 
 ```
-PRISM_IMAGE=ghcr.io/mkdms/radar-prism:0.2.7@sha256:53c199ec4df469a9d8d39bbdbdcb8d67106ad5ea9dcc111f8267bc9b297ce1c6
+PRISM_IMAGE=ghcr.io/mkdms/radar-prism:0.2.8@sha256:f54ddb5a40c80e51f978a58e50b76f0d9b4e5ef8163947630c66422c1748e245
 ```
 
 That is the current one. A panel deployed with 0.2.7 or earlier has a compose file that says `latest`: download it again once, and from then on the image is fixed.
